@@ -531,6 +531,141 @@ static void simpan_json(const Config *c)
     }
 }
 
+// socket
+static int setup_socket(void)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+
+    if (fd < 0) {
+        perror("Gagal membuat Unix socket");
+        return -1;
+    }
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path),
+             "%s", SOCKET_FILE);
+
+    unlink(SOCKET_FILE);
+
+    if (bind(fd, (struct sockaddr *)&addr,
+             sizeof(addr)) < 0) {
+        perror("Gagal bind socket");
+        close(fd);
+        return -1;
+    }
+
+    if (chmod(SOCKET_FILE, 0600) < 0) {
+        perror("Gagal mengatur permission socket");
+        close(fd);
+        unlink(SOCKET_FILE);
+        return -1;
+    }
+
+    if (listen(fd, 4) < 0) {
+        perror("Gagal listen socket");
+        close(fd);
+        unlink(SOCKET_FILE);
+        return -1;
+    }
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    printf("Unix socket aktif: %s\n", SOCKET_FILE);
+    fflush(stdout);
+
+    return fd;
+}
+
+static void serve_socket_once(int server_fd)
+{
+    int client = accept(server_fd, NULL, NULL);
+
+    if (client < 0) {
+        if (errno != EAGAIN && errno != EWOULDBLOCK &&
+            errno != EINTR)
+            perror("Socket accept");
+        return;
+    }
+
+    struct timeval timeout = {
+        .tv_sec = 1,
+        .tv_usec = 0
+    };
+
+    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+               &timeout, sizeof(timeout));
+
+    char request[SOCKET_BUFFER];
+    char response[SOCKET_BUFFER];
+
+    ssize_t n = read(client, request, sizeof(request) - 1);
+
+    if (n <= 0) {
+        close(client);
+        return;
+    }
+
+    request[n] = '\0';
+
+    request[strcspn(request, "\r\n")] = '\0';
+
+    if (strcmp(request, "PING") == 0) {
+
+        snprintf(response, sizeof(response),
+                 "{\"success\":true,"
+                 "\"service\":\"paymentd\","
+                 "\"stage\":\"B1\"}\n");
+
+    } else if (strcmp(request, "STATUS") == 0) {
+
+        int lockfd = lock_payment_state();
+
+        if (lockfd < 0) {
+            snprintf(response, sizeof(response),
+                     "{\"success\":false,"
+                     "\"error\":\"state_lock_failed\"}\n");
+        } else {
+            PaymentState state;
+
+            if (load_state(&state) == 0) {
+                snprintf(response, sizeof(response),
+                    "{\"success\":true,"
+                    "\"active\":%d,"
+                    "\"balance\":%lld,"
+                    "\"last_event_id\":%llu,"
+                    "\"started_at\":%lld,"
+                    "\"expires_at\":%lld}\n",
+                    state.active,
+                    state.balance,
+                    state.last_event_id,
+                    state.started_at,
+                    state.expires_at);
+            } else {
+                snprintf(response, sizeof(response),
+                    "{\"success\":false,"
+                    "\"error\":\"state_read_failed\"}\n");
+            }
+
+            unlock_payment_state(lockfd);
+        }
+
+    } else {
+
+        snprintf(response, sizeof(response),
+                 "{\"success\":false,"
+                 "\"error\":\"unknown_command\"}\n");
+    }
+
+    write_all(client, response, strlen(response));
+    close(client);
+}
+
+
 int main(void)
 {
     signal(SIGINT, hentikan);
