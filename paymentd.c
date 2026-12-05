@@ -356,9 +356,20 @@ int main(void)
 
     PaymentState state;
 
-    if (load_state(&state) < 0) {
-        fprintf(stderr, "State pembayaran rusak atau tidak valid!\n");
-        return 1;
+    int lockfd = lock_payment_state();
+
+    if (lockfd < 0) {
+    fprintf(stderr, "Gagal mengunci state pembayaran!\n");
+    return 1;
+    }
+
+    int load_result = load_state(&state);
+
+    unlock_payment_state(lockfd);
+
+    if (load_result < 0) {
+    fprintf(stderr, "State pembayaran rusak atau tidak valid!\n");
+    return 1;
     }
 
     printf("Last event ID: %llu\n", state.last_event_id);
