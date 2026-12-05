@@ -1,0 +1,343 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <errno.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+
+#define EVENT_FILE   "/tmp/coin-events.log"
+#define PENDING_FILE "/tmp/coin-events.pending"
+#define LOCK_FILE    "/tmp/coin-events.lock"
+#define STATE_FILE   "/tmp/payment-session.json"
+
+#define BUFFER_SIZE 512
+
+typedef struct {
+    int active;
+    long long balance;
+    unsigned long long last_event_id;
+    long long started_at;
+    long long expires_at;
+} PaymentState;
+
+static volatile sig_atomic_t running = 1;
+
+static void handle_signal(int sig)
+{
+    (void)sig;
+    running = 0;
+}
+
+static int write_all(int fd, const char *data, size_t len)
+{
+    size_t pos = 0;
+
+    while (pos < len) {
+        ssize_t n = write(fd, data + pos, len - pos);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+
+        if (n == 0)
+            return -1;
+
+        pos += (size_t)n;
+    }
+
+    return 0;
+}
+
+static int save_state(const PaymentState *s)
+{
+    char temp[160];
+    char data[256];
+
+    snprintf(temp, sizeof(temp), "%s.tmp", STATE_FILE);
+
+    int len = snprintf(
+        data, sizeof(data),
+        "{\"active\":%d,\"balance\":%lld,"
+        "\"last_event_id\":%llu,"
+        "\"started_at\":%lld,\"expires_at\":%lld}\n",
+        s->active,
+        s->balance,
+        s->last_event_id,
+        s->started_at,
+        s->expires_at
+    );
+
+    if (len < 0 || (size_t)len >= sizeof(data))
+        return -1;
+
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+    if (fd < 0)
+        return -1;
+
+    int result = write_all(fd, data, (size_t)len);
+
+    if (result == 0 && fsync(fd) < 0)
+        result = -1;
+
+    close(fd);
+
+    if (result < 0) {
+        unlink(temp);
+        return -1;
+    }
+
+    if (rename(temp, STATE_FILE) < 0) {
+        unlink(temp);
+        return -1;
+    }
+
+    return 0;
+}
+
+static int load_state(PaymentState *s)
+{
+    FILE *fp = fopen(STATE_FILE, "r");
+
+    if (!fp) {
+        if (errno != ENOENT)
+            return -1;
+
+        memset(s, 0, sizeof(*s));
+        return save_state(s);
+    }
+
+    int count = fscanf(
+        fp,
+        "{\"active\":%d,\"balance\":%lld,"
+        "\"last_event_id\":%llu,"
+        "\"started_at\":%lld,\"expires_at\":%lld}",
+        &s->active,
+        &s->balance,
+        &s->last_event_id,
+        &s->started_at,
+        &s->expires_at
+    );
+
+    fclose(fp);
+
+    if (count != 5)
+        return -1;
+
+    return 0;
+}
+
+static int parse_event(
+    const char *line,
+    unsigned long long *id,
+    long long *timestamp,
+    long long *nominal,
+    int *pulses
+)
+{
+    return sscanf(
+        line,
+        "{\"id\":%llu,\"time\":%lld,"
+        "\"nominal\":%lld,\"pulsa\":%d}",
+        id,
+        timestamp,
+        nominal,
+        pulses
+    ) == 4 ? 0 : -1;
+}
+
+/*
+ * Ambil antrean dengan lock bersama CoinPulse.
+ * Pending yang sudah ada harus diproses lebih dahulu.
+ */
+static int rotate_queue(void)
+{
+    int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+
+    if (lockfd < 0)
+        return -1;
+
+    if (flock(lockfd, LOCK_EX) < 0) {
+        close(lockfd);
+        return -1;
+    }
+
+    if (access(PENDING_FILE, F_OK) == 0) {
+        flock(lockfd, LOCK_UN);
+        close(lockfd);
+        return 0;
+    }
+
+    int fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
+
+    if (fd < 0) {
+        flock(lockfd, LOCK_UN);
+        close(lockfd);
+        return -1;
+    }
+
+    close(fd);
+
+    struct stat st;
+
+    if (stat(EVENT_FILE, &st) < 0) {
+        flock(lockfd, LOCK_UN);
+        close(lockfd);
+        return -1;
+    }
+
+    if (st.st_size == 0) {
+        flock(lockfd, LOCK_UN);
+        close(lockfd);
+        return 0;
+    }
+
+    if (rename(EVENT_FILE, PENDING_FILE) < 0) {
+        flock(lockfd, LOCK_UN);
+        close(lockfd);
+        return -1;
+    }
+
+    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
+
+    if (fd < 0) {
+        flock(lockfd, LOCK_UN);
+        close(lockfd);
+        return -1;
+    }
+
+    close(fd);
+
+    flock(lockfd, LOCK_UN);
+    close(lockfd);
+
+    return 1;
+}
+
+/*
+ * Tahap A:
+ * Belum ada sesi pembayaran aktif.
+ * Event dicatat sebagai sudah diamati, tetapi tidak
+ * dikreditkan ke saldo siapa pun.
+ */
+static int process_pending(void)
+{
+    FILE *fp = fopen(PENDING_FILE, "r");
+
+    if (!fp)
+        return errno == ENOENT ? 0 : -1;
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        fclose(fp);
+        fprintf(stderr, "Gagal membaca state pembayaran!\n");
+        return -1;
+    }
+
+    char line[BUFFER_SIZE];
+    unsigned long long id;
+    long long timestamp, nominal;
+    int pulses;
+    int result = 0;
+
+    while (fgets(line, sizeof(line), fp)) {
+
+        if (!strchr(line, '\n') && !feof(fp)) {
+            fprintf(stderr, "Event terlalu panjang, pending dipertahankan.\n");
+            result = -1;
+            break;
+        }
+
+        if (parse_event(line, &id, &timestamp, &nominal, &pulses) < 0) {
+            fprintf(stderr, "Format event tidak valid, pending dipertahankan.\n");
+            result = -1;
+            break;
+        }
+
+        (void)timestamp;
+        (void)pulses;
+
+        if (id <= state.last_event_id)
+            continue;
+
+        if (state.active) {
+            fprintf(stderr,
+                    "Sesi aktif ditemukan, pemrosesan saldo belum diaktifkan.\n");
+            result = -1;
+            break;
+        }
+
+        state.last_event_id = id;
+
+        if (save_state(&state) < 0) {
+            fprintf(stderr, "Gagal menyimpan state!\n");
+            result = -1;
+            break;
+        }
+
+        printf("Event %llu diamati: Rp%lld (belum ada sesi)\n",
+               id, nominal);
+        fflush(stdout);
+    }
+
+    if (ferror(fp))
+        result = -1;
+
+    fclose(fp);
+
+    if (result == 0) {
+        if (unlink(PENDING_FILE) < 0 && errno != ENOENT)
+            result = -1;
+    }
+
+    return result;
+}
+
+int main(void)
+{
+    signal(SIGINT, handle_signal);
+    signal(SIGTERM, handle_signal);
+
+    printf("================================\n");
+    printf("       PAYMENTD STAGE A\n");
+    printf("================================\n");
+    printf("Event   : %s\n", EVENT_FILE);
+    printf("Pending : %s\n", PENDING_FILE);
+    printf("State   : %s\n", STATE_FILE);
+    printf("Lock    : %s\n", LOCK_FILE);
+    printf("--------------------------------\n");
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        fprintf(stderr, "State pembayaran rusak atau tidak valid!\n");
+        return 1;
+    }
+
+    printf("Last event ID: %llu\n", state.last_event_id);
+    printf("Sistem siap memproses antrean.\n");
+    fflush(stdout);
+
+    while (running) {
+
+        if (access(PENDING_FILE, F_OK) == 0) {
+            process_pending();
+        } else {
+            int rotated = rotate_queue();
+
+            if (rotated > 0)
+                process_pending();
+        }
+
+        sleep(1);
+    }
+
+    printf("Paymentd berhenti.\n");
+    return 0;
+}
