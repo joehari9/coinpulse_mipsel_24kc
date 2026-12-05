@@ -193,6 +193,7 @@ invalid:
     fprintf(stderr, "Konfigurasi tidak valid!\n");
     fclose(f);
     return -1;
+}
 
 static int buka_serial(const Config *c)
 {
