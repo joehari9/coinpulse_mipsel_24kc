@@ -337,7 +337,7 @@ static int process_pending(void)
     unlock_payment_state(lockfd);
 
     return result;
-
+}
 
 int main(void)
 {
@@ -351,6 +351,7 @@ int main(void)
     printf("Pending : %s\n", PENDING_FILE);
     printf("State   : %s\n", STATE_FILE);
     printf("Lock    : %s\n", LOCK_FILE);
+    printf("State Lock: %s\n", STATE_LOCK_FILE);
     printf("--------------------------------\n");
 
     PaymentState state;
