@@ -1,0 +1,43 @@
+
+name: Build Koin OpenWrt MIPS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download OpenWrt SDK
+        run: |
+          wget https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+
+      - name: Extract SDK
+        run: |
+          tar -xf openwrt-sdk-*.tar.xz
+
+      - name: Compile MIPS binary
+        run: |
+          SDK=$(find . -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n 1)
+          CC=$(find "$SDK/staging_dir" -type f -name 'mipsel-openwrt-linux-musl-gcc' | head -n 1)
+
+          if [ -z "$CC" ]; then
+            echo "Compiler MIPS tidak ditemukan!"
+            exit 1
+          fi
+
+          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
+            -o koin koin.c
+
+          file koin
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: koin-openwrt-mipsel-24kc
+          path: koin
+          
