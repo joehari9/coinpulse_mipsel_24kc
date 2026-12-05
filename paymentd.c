@@ -300,6 +300,29 @@ static int process_pending(void)
     return result;
 }
 
+static int lock_payment_state(void)
+{
+    int fd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
+
+    if (fd < 0)
+        return -1;
+
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    return fd;
+}
+
+static void unlock_payment_state(int fd)
+{
+    if (fd >= 0) {
+        flock(fd, LOCK_UN);
+        close(fd);
+    }
+}
+
 int main(void)
 {
     signal(SIGINT, handle_signal);
