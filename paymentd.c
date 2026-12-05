@@ -12,6 +12,7 @@
 #define PENDING_FILE "/tmp/coin-events.pending"
 #define LOCK_FILE    "/tmp/coin-events.lock"
 #define STATE_FILE   "/tmp/payment-session.json"
+#define STATE_LOCK_FILE "/tmp/payment-state.lock"
 
 #define BUFFER_SIZE 512
 
