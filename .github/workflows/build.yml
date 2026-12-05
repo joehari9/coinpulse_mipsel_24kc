@@ -23,6 +23,7 @@ jobs:
       - name: Compile MIPS binary
         run: |
           SDK=$(find . -maxdepth 1 -type d -name 'openwrt-sdk-*' | head -n 1)
+          export STAGING_DIR="$PWD/$SDK/staging_dir"
           CC=$(find "$SDK/staging_dir" -type f -name 'mipsel-openwrt-linux-musl-gcc' | head -n 1)
 
           if [ -z "$CC" ]; then
