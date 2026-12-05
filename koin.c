@@ -29,6 +29,24 @@ static long long total_transaksi = 0;
 static long long nominal_terakhir = 0;
 static int pulsa_terakhir = 0;
 
+
+static void tulis_json(FILE *f)
+{
+    fprintf(f,
+        "{\n"
+        "  \"success\": true,\n"
+        "  \"saldo\": %lld,\n"
+        "  \"nominal_terakhir\": %lld,\n"
+        "  \"pulsa_terakhir\": %d,\n"
+        "  \"total_transaksi\": %lld\n"
+        "}\n",
+        saldo,
+        nominal_terakhir,
+        pulsa_terakhir,
+        total_transaksi
+    );
+}
+
 static void hentikan(int sig)
 {
     (void)sig;
