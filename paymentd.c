@@ -7,6 +7,12 @@
 #include <errno.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/time.h>
+
+#define SOCKET_FILE "/tmp/paymentd.sock"
+#define SOCKET_BUFFER 256
 
 #define EVENT_FILE   "/tmp/coin-events.log"
 #define PENDING_FILE "/tmp/coin-events.pending"
