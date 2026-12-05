@@ -233,11 +233,21 @@ static int process_pending(void)
     if (!fp)
         return errno == ENOENT ? 0 : -1;
 
+    /* Kunci state pembayaran */
+    int lockfd = lock_payment_state();
+
+    if (lockfd < 0) {
+        fclose(fp);
+        fprintf(stderr, "Gagal mengunci state pembayaran!\n");
+        return -1;
+    }
+
     PaymentState state;
 
     if (load_state(&state) < 0) {
-        fclose(fp);
         fprintf(stderr, "Gagal membaca state pembayaran!\n");
+        fclose(fp);
+        unlock_payment_state(lockfd);
         return -1;
     }
 
@@ -250,13 +260,16 @@ static int process_pending(void)
     while (fgets(line, sizeof(line), fp)) {
 
         if (!strchr(line, '\n') && !feof(fp)) {
-            fprintf(stderr, "Event terlalu panjang, pending dipertahankan.\n");
+            fprintf(stderr,
+                    "Event terlalu panjang, pending dipertahankan.\n");
             result = -1;
             break;
         }
 
-        if (parse_event(line, &id, &timestamp, &nominal, &pulses) < 0) {
-            fprintf(stderr, "Format event tidak valid, pending dipertahankan.\n");
+        if (parse_event(line, &id, &timestamp,
+                        &nominal, &pulses) < 0) {
+            fprintf(stderr,
+                    "Format event tidak valid, pending dipertahankan.\n");
             result = -1;
             break;
         }
@@ -297,8 +310,12 @@ static int process_pending(void)
             result = -1;
     }
 
+    /* Lepaskan kunci state */
+    unlock_payment_state(lockfd);
+
     return result;
 }
+
 
 static int lock_payment_state(void)
 {
