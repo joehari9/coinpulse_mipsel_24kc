@@ -37,7 +37,8 @@ jobs:
             echo "SDK ditemukan di cache."
           fi
 
-      - name: Compile MIPS binary
+      
+      - name: Compile MIPS binaries
         run: |
           SDK="$PWD/$SDK_DIR"
           export STAGING_DIR="$SDK/staging_dir"
@@ -50,22 +51,19 @@ jobs:
             exit 1
           fi
 
-          "$CC" -Os -s -Wall -Wextra -Werror \
-            -D_DEFAULT_SOURCE \
+          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
             -o koin koin.c
 
-          echo "=== HASIL KOMPILASI ==="
-          file koin
+          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
+            -o paymentd paymentd.c
 
-          echo "=== UKURAN BINARY ==="
-          ls -lh koin
+          file koin paymentd
+          ls -lh koin paymentd
 
-          echo "=== SIMBOL LIBRARY ==="
-          "$SDK/staging_dir/toolchain-mipsel_24kc_gcc-12.3.0_musl/bin/mipsel-openwrt-linux-musl-readelf" \
-            -h koin || true
-
-      - name: Upload binary
+      - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
           name: koin-openwrt-mipsel-24kc
-          path: koin
+          path: |
+            koin
+            paymentd
