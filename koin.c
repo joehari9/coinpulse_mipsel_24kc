@@ -395,10 +395,8 @@ int main(void)
 
                 simpan_json(&cfg);
 
-                printf("Koin masuk: Rp%lld (%d pulsa)\n",
-                       nominal, pulsa);
-
-                printf("Total saldo: Rp%lld\n\n", saldo);
+                tulis_json(stdout);
+                printf("\n");
 
             } else {
 
