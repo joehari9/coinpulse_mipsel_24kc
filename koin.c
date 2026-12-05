@@ -193,10 +193,9 @@ static int load_config(Config *c)
     return 0;
 
 invalid:
-    fprintf(stderr, "Konfigurasi tidak valid: %s\n", key);
+    fprintf(stderr, "Konfigurasi tidak valid!\n");
     fclose(f);
     return -1;
-}
 
 static int buka_serial(const Config *c)
 {
