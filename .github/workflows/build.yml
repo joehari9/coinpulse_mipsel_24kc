@@ -34,7 +34,7 @@ jobs:
             tar -xf sdk.tar.xz
             rm sdk.tar.xz
           else
-            echo "SDK ditemukan di cache. Tidak perlu download."
+            echo "SDK ditemukan di cache."
           fi
 
       - name: Compile MIPS binary
@@ -50,10 +50,19 @@ jobs:
             exit 1
           fi
 
-          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
+          "$CC" -Os -s -Wall -Wextra -Werror \
+            -D_DEFAULT_SOURCE \
             -o koin koin.c
 
+          echo "=== HASIL KOMPILASI ==="
           file koin
+
+          echo "=== UKURAN BINARY ==="
+          ls -lh koin
+
+          echo "=== SIMBOL LIBRARY ==="
+          "$SDK/staging_dir/toolchain-mipsel_24kc_gcc-12.3.0_musl/bin/mipsel-openwrt-linux-musl-readelf" \
+            -h koin || true
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
