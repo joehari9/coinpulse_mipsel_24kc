@@ -12,12 +12,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <sys/file.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <sys/time.h>
 
-#define SOCKET_FILE "/tmp/paymentd.sock"
-#define SOCKET_BUFFER 256
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
 #define MAX_LINE 256
