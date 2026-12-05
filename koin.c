@@ -242,7 +242,7 @@ static void simpan_json(const Config *c)
     char temp[256];
 
     if (snprintf(temp, sizeof(temp),
-                 "%s.tmp", c->json_file) >= sizeof(temp)) {
+             "%s.tmp", c->json_file) >= (int)sizeof(temp)) {
         fprintf(stderr, "Path JSON terlalu panjang\n");
         return;
     }
