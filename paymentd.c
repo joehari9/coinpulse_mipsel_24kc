@@ -519,6 +519,11 @@ int main(void)
     printf("Sistem siap memproses antrean.\n");
     fflush(stdout);
 
+    int socket_fd = setup_socket();
+
+    if (socket_fd < 0)
+    return 1;
+
     while (running) {
 
         if (access(PENDING_FILE, F_OK) == 0) {
