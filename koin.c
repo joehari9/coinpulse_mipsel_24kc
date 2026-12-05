@@ -1,3 +1,4 @@
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,8 @@
 #include <signal.h>
 #include <errno.h>
 #include <ctype.h>
+#include <limits.h>
+#include <sys/file.h>
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
 #define MAX_LINE 256
@@ -17,6 +20,9 @@
 typedef struct {
     char port[128];
     char json_file[128];
+    char event_file[128];
+    char seq_file[128];
+    char lock_file[128];
     int baudrate;
     int jeda_ms;
     long long nominal[SLOT_KOIN];
@@ -27,25 +33,8 @@ static volatile sig_atomic_t berjalan = 1;
 static long long saldo = 0;
 static long long total_transaksi = 0;
 static long long nominal_terakhir = 0;
+static long long event_id = 0;
 static int pulsa_terakhir = 0;
-
-
-static void tulis_json(FILE *f)
-{
-    fprintf(f,
-        "{\n"
-        "  \"success\": true,\n"
-        "  \"saldo\": %lld,\n"
-        "  \"nominal_terakhir\": %lld,\n"
-        "  \"pulsa_terakhir\": %d,\n"
-        "  \"total_transaksi\": %lld\n"
-        "}\n",
-        saldo,
-        nominal_terakhir,
-        pulsa_terakhir,
-        total_transaksi
-    );
-}
 
 static void hentikan(int sig)
 {
@@ -103,6 +92,15 @@ static void config_default(Config *c)
     snprintf(c->json_file, sizeof(c->json_file),
              "/tmp/koin.json");
 
+    snprintf(c->event_file, sizeof(c->event_file),
+             "/tmp/coin-events.log");
+
+    snprintf(c->seq_file, sizeof(c->seq_file),
+             "/tmp/coin-event-seq");
+
+    snprintf(c->lock_file, sizeof(c->lock_file),
+             "/tmp/coin-events.lock");
+
     c->baudrate = 1200;
     c->jeda_ms = 400;
 
@@ -154,6 +152,30 @@ static int load_config(Config *c)
             snprintf(c->json_file,
                      sizeof(c->json_file), "%s", value);
 
+        } else if (strcmp(key, "EVENT_FILE") == 0) {
+
+            if (strlen(value) >= sizeof(c->event_file))
+                goto invalid;
+
+            snprintf(c->event_file,
+                     sizeof(c->event_file), "%s", value);
+
+        } else if (strcmp(key, "SEQ_FILE") == 0) {
+
+            if (strlen(value) >= sizeof(c->seq_file))
+                goto invalid;
+
+            snprintf(c->seq_file,
+                     sizeof(c->seq_file), "%s", value);
+
+        } else if (strcmp(key, "LOCK_FILE") == 0) {
+
+            if (strlen(value) >= sizeof(c->lock_file))
+                goto invalid;
+
+            snprintf(c->lock_file,
+                     sizeof(c->lock_file), "%s", value);
+
         } else if (strcmp(key, "BAUDRATE") == 0) {
 
             c->baudrate = atoi(value);
@@ -200,8 +222,10 @@ static int load_config(Config *c)
         return -1;
     }
 
-    if (!c->port[0] || !c->json_file[0]) {
-        fprintf(stderr, "PORT atau JSON_FILE kosong\n");
+    if (!c->port[0] || !c->json_file[0] ||
+        !c->event_file[0] || !c->seq_file[0] ||
+        !c->lock_file[0]) {
+        fprintf(stderr, "Konfigurasi path kosong\n");
         return -1;
     }
 
@@ -210,6 +234,201 @@ static int load_config(Config *c)
 invalid:
     fprintf(stderr, "Konfigurasi tidak valid!\n");
     fclose(f);
+    return -1;
+}
+
+/* Menulis seluruh buffer, termasuk jika write hanya sebagian */
+static int write_all(int fd, const char *data, size_t len)
+{
+    size_t pos = 0;
+
+    while (pos < len) {
+        ssize_t n = write(fd, data + pos, len - pos);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+
+        if (n == 0)
+            return -1;
+
+        pos += (size_t)n;
+    }
+
+    return 0;
+}
+
+/* Menyimpan nomor event secara atomik */
+static int simpan_sequence(const Config *c, long long id)
+{
+    char temp[256];
+    char data[64];
+
+    if (snprintf(temp, sizeof(temp), "%s.tmp",
+                 c->seq_file) >= (int)sizeof(temp))
+        return -1;
+
+    int len = snprintf(data, sizeof(data), "%lld\n", id);
+
+    if (len < 0 || len >= (int)sizeof(data))
+        return -1;
+
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+    if (fd < 0) {
+        perror("Gagal membuat sequence");
+        return -1;
+    }
+
+    int ok = write_all(fd, data, (size_t)len);
+
+    if (ok == 0 && fsync(fd) != 0)
+        ok = -1;
+
+    if (close(fd) != 0)
+        ok = -1;
+
+    if (ok != 0 || rename(temp, c->seq_file) != 0) {
+        perror("Gagal menyimpan sequence");
+        unlink(temp);
+        return -1;
+    }
+
+    return 0;
+}
+
+/* Membaca nomor event terakhir */
+static int baca_sequence(const Config *c, long long *id)
+{
+    *id = 0;
+
+    FILE *f = fopen(c->seq_file, "r");
+
+    if (!f) {
+        if (errno == ENOENT)
+            return 0;
+
+        perror("Gagal membaca sequence");
+        return -1;
+    }
+
+    char buffer[64];
+    char *end;
+
+    if (!fgets(buffer, sizeof(buffer), f)) {
+        fclose(f);
+        fprintf(stderr, "Sequence kosong atau rusak\n");
+        return -1;
+    }
+
+    errno = 0;
+    long long n = strtoll(buffer, &end, 10);
+
+    while (isspace((unsigned char)*end))
+        end++;
+
+    if (errno || end == buffer || *end != '\0' || n < 0) {
+        fclose(f);
+        fprintf(stderr, "Sequence tidak valid\n");
+        return -1;
+    }
+
+    fclose(f);
+    *id = n;
+
+    return 0;
+}
+
+/*
+ * Mencatat satu event.
+ * Lock yang sama wajib digunakan backend.
+ */
+static int catat_event(const Config *c,
+                       long long nominal,
+                       int pulsa,
+                       long long *hasil_id)
+{
+    int lockfd = open(c->lock_file, O_CREAT | O_RDWR, 0600);
+
+    if (lockfd < 0) {
+        perror("Gagal membuka lock");
+        return -1;
+    }
+
+    while (flock(lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
+        perror("Gagal mengunci event");
+        close(lockfd);
+        return -1;
+    }
+
+    long long id = 0;
+
+    if (baca_sequence(c, &id) != 0)
+        goto gagal;
+
+    if (id == LLONG_MAX) {
+        fprintf(stderr, "Batas event ID tercapai\n");
+        goto gagal;
+    }
+
+    id++;
+
+    /*
+     * Reservasi ID terlebih dahulu.
+     * Jika penulisan event gagal, ID boleh terlewat,
+     * tetapi tidak akan digunakan ulang.
+     */
+    if (simpan_sequence(c, id) != 0)
+        goto gagal;
+
+    char event[256];
+
+    int len = snprintf(event, sizeof(event),
+        "{\"id\":%lld,\"time\":%lld,"
+        "\"nominal\":%lld,\"pulsa\":%d}\n",
+        id, (long long)time(NULL), nominal, pulsa);
+
+    if (len < 0 || len >= (int)sizeof(event)) {
+        fprintf(stderr, "Data event terlalu panjang\n");
+        goto gagal;
+    }
+
+    int fd = open(c->event_file,
+                  O_WRONLY | O_CREAT | O_APPEND, 0600);
+
+    if (fd < 0) {
+        perror("Gagal membuka event log");
+        goto gagal;
+    }
+
+    int ok = write_all(fd, event, (size_t)len);
+
+    if (ok == 0 && fsync(fd) != 0)
+        ok = -1;
+
+    if (close(fd) != 0)
+        ok = -1;
+
+    if (ok != 0) {
+        perror("Gagal menulis event");
+        goto gagal;
+    }
+
+    *hasil_id = id;
+
+    flock(lockfd, LOCK_UN);
+    close(lockfd);
+
+    return 0;
+
+gagal:
+    flock(lockfd, LOCK_UN);
+    close(lockfd);
     return -1;
 }
 
@@ -256,12 +475,31 @@ static int buka_serial(const Config *c)
     return fd;
 }
 
+static void tulis_json(FILE *f)
+{
+    fprintf(f,
+        "{\n"
+        "  \"success\": true,\n"
+        "  \"saldo\": %lld,\n"
+        "  \"nominal_terakhir\": %lld,\n"
+        "  \"pulsa_terakhir\": %d,\n"
+        "  \"total_transaksi\": %lld,\n"
+        "  \"event_id\": %lld\n"
+        "}\n",
+        saldo,
+        nominal_terakhir,
+        pulsa_terakhir,
+        total_transaksi,
+        event_id
+    );
+}
+
 static void simpan_json(const Config *c)
 {
     char temp[256];
 
-    if (snprintf(temp, sizeof(temp),
-             "%s.tmp", c->json_file) >= (int)sizeof(temp)) {
+    if (snprintf(temp, sizeof(temp), "%s.tmp",
+                 c->json_file) >= (int)sizeof(temp)) {
         fprintf(stderr, "Path JSON terlalu panjang\n");
         return;
     }
@@ -273,19 +511,7 @@ static void simpan_json(const Config *c)
         return;
     }
 
-    fprintf(f,
-        "{\n"
-        "  \"success\": true,\n"
-        "  \"saldo\": %lld,\n"
-        "  \"nominal_terakhir\": %lld,\n"
-        "  \"pulsa_terakhir\": %d,\n"
-        "  \"total_transaksi\": %lld\n"
-        "}\n",
-        saldo,
-        nominal_terakhir,
-        pulsa_terakhir,
-        total_transaksi
-    );
+    tulis_json(f);
 
     if (fclose(f) != 0) {
         perror("Gagal menulis JSON");
@@ -318,13 +544,16 @@ int main(void)
     simpan_json(&cfg);
 
     printf("================================\n");
-    printf("       OPENWRT COINPULSE\n");
+    printf("       OPENWRT COINPULSE V2\n");
     printf("================================\n");
 
     printf("Port     : %s\n", cfg.port);
     printf("Baudrate : %d\n", cfg.baudrate);
     printf("Jeda     : %d ms\n", cfg.jeda_ms);
     printf("JSON     : %s\n", cfg.json_file);
+    printf("EVENT    : %s\n", cfg.event_file);
+    printf("SEQUENCE : %s\n", cfg.seq_file);
+    printf("LOCK     : %s\n", cfg.lock_file);
 
     printf("--------------------------------\n");
 
@@ -387,16 +616,31 @@ int main(void)
 
             if (nominal > 0) {
 
-                saldo += nominal;
-                total_transaksi++;
+                long long id_baru = 0;
 
-                nominal_terakhir = nominal;
-                pulsa_terakhir = pulsa;
+                if (catat_event(&cfg, nominal,
+                                pulsa, &id_baru) == 0) {
 
-                simpan_json(&cfg);
+                    saldo += nominal;
+                    total_transaksi++;
 
-                tulis_json(stdout);
-                printf("\n");
+                    nominal_terakhir = nominal;
+                    pulsa_terakhir = pulsa;
+                    event_id = id_baru;
+
+                    simpan_json(&cfg);
+
+                    printf("Koin masuk: Rp%lld\n", nominal);
+                    printf("Event ID  : %lld\n", event_id);
+
+                    tulis_json(stdout);
+                    printf("\n");
+
+                } else {
+                    fprintf(stderr,
+                        "GAGAL MENCATAT KOIN Rp%lld!\n",
+                        nominal);
+                }
 
             } else {
 
