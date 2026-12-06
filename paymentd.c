@@ -940,6 +940,7 @@ int main(void)
     printf("================================\n");
     printf("Event   : %s\n", EVENT_FILE);
     printf("Pending : %s\n", PENDING_FILE);
+    printf("Bad     : %s\n", BAD_FILE);
     printf("State   : %s\n", STATE_FILE);
     printf("Lock    : %s\n", LOCK_FILE);
     printf("State Lock: %s\n", STATE_LOCK_FILE);
