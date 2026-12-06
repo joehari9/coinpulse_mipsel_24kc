@@ -343,9 +343,37 @@ static int load_state(PaymentState *s)
         s->committed_at < 0)
         return -1;
 
-    /* State yang sudah committed tidak boleh menerima koin. */
-    if (s->committed != 0 && s->active != 0)
-        return -1;
+    /*
+     * Validasi konsistensi transaksi.
+     */
+
+    if (s->committed == 0) {
+        if (s->paid_amount != 0 ||
+            s->committed_at != 0)
+            return -1;
+    }
+
+    if (s->committed == 1 || s->committed == 2) {
+        if (s->active != 0 ||
+            s->balance != 0 ||
+            s->paid_amount <= 0 ||
+            s->paid_amount % 500 != 0 ||
+            s->committed_at <= 0)
+            return -1;
+
+        long long units = s->paid_amount / 500;
+
+        if (units > LLONG_MAX / 1800)
+            return -1;
+
+        long long duration = units * 1800;
+
+        if (s->committed_at > LLONG_MAX - duration)
+            return -1;
+
+        if (s->expires_at != s->committed_at + duration)
+            return -1;
+        }
 
     /* Validasi identitas pemilik sesi. */
     if (strcmp(s->owner_ip, "-") != 0) {
