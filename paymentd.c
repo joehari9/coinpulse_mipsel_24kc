@@ -796,8 +796,16 @@ static void handle_start(
                  sizeof(state.owner_mac), "%s", mac);
     }
 
-    state.coin_deadline = now + 60;
+    if (now > LLONG_MAX - 60) {
+    snprintf(response, response_size,
+             "{\"success\":false,"
+             "\"error\":\"clock_overflow\"}\n");
 
+    unlock_payment_state(lockfd);
+    return;
+    }
+    state.coin_deadline = now + 60;
+            
     if (save_state(&state) < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
