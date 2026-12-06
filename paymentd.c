@@ -1565,7 +1565,8 @@ int main(void)
 {
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
-
+    signal(SIGPIPE, SIG_IGN);
+        
     printf("================================\n");
     printf("       PAYMENTD STAGE A\n");
     printf("================================\n");
