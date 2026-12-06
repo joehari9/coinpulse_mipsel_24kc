@@ -14,6 +14,7 @@
 #include <time.h>
 #include <limits.h>
 #include <sys/types.h>
+#include <strings.h>
 
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #define SOCKET_BUFFER 512
