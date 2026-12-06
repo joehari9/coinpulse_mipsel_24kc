@@ -12,7 +12,7 @@
 #include <sys/time.h>
 
 #define SOCKET_FILE "/tmp/paymentd.sock"
-#define SOCKET_BUFFER 256
+#define SOCKET_BUFFER 512
 
 #define EVENT_FILE   "/tmp/coin-events.log"
 #define PENDING_FILE "/tmp/coin-events.pending"
