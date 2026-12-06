@@ -673,6 +673,7 @@ static int process_pending(void)
         long long now = (long long)time(NULL);
 
         if (state.active &&
+            state.committed == 0 &&
             timestamp >= state.started_at &&
             timestamp <= state.coin_deadline &&
             timestamp <= now &&
