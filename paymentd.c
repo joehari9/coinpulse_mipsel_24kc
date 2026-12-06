@@ -405,10 +405,57 @@ static int parse_event(
 
 
 /*
- * Ambil antrean dengan lock bersama CoinPulse.
- * Pending yang sudah ada harus diproses lebih dahulu.
+ * Rotasi antrean ketika LOCK_FILE sudah dikunci
+ * oleh pemanggil.
  */
+static int rotate_queue_locked(void)
+{
+    int fd;
+    struct stat st;
 
+    /* Pending lama harus diselesaikan lebih dahulu. */
+    if (access(PENDING_FILE, F_OK) == 0)
+        return 0;
+
+    /* Pastikan file event tersedia. */
+    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
+
+    if (fd < 0)
+        return -1;
+
+    close(fd);
+
+    if (stat(EVENT_FILE, &st) < 0)
+        return -1;
+
+    /* Tidak ada event untuk dipindahkan. */
+    if (st.st_size == 0)
+        return 0;
+
+    /* Pindahkan antrean event menjadi pending. */
+    if (rename(EVENT_FILE, PENDING_FILE) < 0)
+        return -1;
+
+    /*
+     * Buat file event baru.
+     * Pending tetap dipertahankan jika gagal.
+     */
+    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
+
+    if (fd < 0)
+        return -1;
+
+    if (close(fd) < 0)
+        return -1;
+
+    return 1;
+}
+
+
+/*
+ * Fungsi rotasi biasa.
+ * Mengambil dan melepaskan LOCK_FILE sendiri.
+ */
 static int rotate_queue(void)
 {
     int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
@@ -424,53 +471,8 @@ static int rotate_queue(void)
         return -1;
     }
 
-    int result = -1;
-    int fd;
-    struct stat st;
+    int result = rotate_queue_locked();
 
-    /* Pending lama harus diselesaikan lebih dahulu */
-    if (access(PENDING_FILE, F_OK) == 0) {
-        result = 0;
-        goto cleanup;
-    }
-
-    /* Pastikan file event tersedia */
-    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
-    if (fd < 0)
-        goto cleanup;
-
-    close(fd);
-
-    if (stat(EVENT_FILE, &st) < 0)
-        goto cleanup;
-
-    /* Tidak ada event untuk dipindahkan */
-    if (st.st_size == 0) {
-        result = 0;
-        goto cleanup;
-    }
-
-    /* Pindahkan antrean event menjadi pending */
-    if (rename(EVENT_FILE, PENDING_FILE) < 0)
-        goto cleanup;
-
-    /*
-     * Buat file event baru.
-     * Jika gagal, pending tetap dipertahankan.
-     * Pemanggilan berikutnya akan mencoba memulihkan file ini.
-     */
-    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
-    if (fd < 0)
-        goto cleanup;
-
-    if (close(fd) < 0)
-    goto cleanup;
-
-    result = 1;
-
-cleanup:
     flock(lockfd, LOCK_UN);
     close(lockfd);
 
