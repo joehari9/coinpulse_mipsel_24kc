@@ -225,6 +225,7 @@ static int parse_event(
  * Ambil antrean dengan lock bersama CoinPulse.
  * Pending yang sudah ada harus diproses lebih dahulu.
  */
+
 static int rotate_queue(void)
 {
     int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
@@ -232,61 +233,64 @@ static int rotate_queue(void)
     if (lockfd < 0)
         return -1;
 
-    if (flock(lockfd, LOCK_EX) < 0) {
+    while (flock(lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
         close(lockfd);
         return -1;
     }
 
-    if (access(PENDING_FILE, F_OK) == 0) {
-        flock(lockfd, LOCK_UN);
-        close(lockfd);
-        return 0;
-    }
-
-    int fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
-    if (fd < 0) {
-        flock(lockfd, LOCK_UN);
-        close(lockfd);
-        return -1;
-    }
-
-    close(fd);
-
+    int result = -1;
+    int fd;
     struct stat st;
 
-    if (stat(EVENT_FILE, &st) < 0) {
-        flock(lockfd, LOCK_UN);
-        close(lockfd);
-        return -1;
+    /* Pending lama harus diselesaikan lebih dahulu */
+    if (access(PENDING_FILE, F_OK) == 0) {
+        result = 0;
+        goto cleanup;
     }
 
-    if (st.st_size == 0) {
-        flock(lockfd, LOCK_UN);
-        close(lockfd);
-        return 0;
-    }
-
-    if (rename(EVENT_FILE, PENDING_FILE) < 0) {
-        flock(lockfd, LOCK_UN);
-        close(lockfd);
-        return -1;
-    }
-
+    /* Pastikan file event tersedia */
     fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
 
-    if (fd < 0) {
-        flock(lockfd, LOCK_UN);
-        close(lockfd);
-        return -1;
-    }
+    if (fd < 0)
+        goto cleanup;
 
     close(fd);
 
+    if (stat(EVENT_FILE, &st) < 0)
+        goto cleanup;
+
+    /* Tidak ada event untuk dipindahkan */
+    if (st.st_size == 0) {
+        result = 0;
+        goto cleanup;
+    }
+
+    /* Pindahkan antrean event menjadi pending */
+    if (rename(EVENT_FILE, PENDING_FILE) < 0)
+        goto cleanup;
+
+    /*
+     * Buat file event baru.
+     * Jika gagal, pending tetap dipertahankan.
+     * Pemanggilan berikutnya akan mencoba memulihkan file ini.
+     */
+    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
+
+    if (fd < 0)
+        goto cleanup;
+
+    close(fd);
+
+    result = 1;
+
+cleanup:
     flock(lockfd, LOCK_UN);
     close(lockfd);
 
-    return 1;
+    return result;
 }
 
 /*
