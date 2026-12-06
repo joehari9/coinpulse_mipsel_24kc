@@ -300,6 +300,7 @@ cleanup:
  * Event dicatat sebagai sudah diamati, tetapi tidak
  * dikreditkan ke saldo siapa pun.
  */
+
 static int lock_payment_state(void)
 {
     int fd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
@@ -307,13 +308,17 @@ static int lock_payment_state(void)
     if (fd < 0)
         return -1;
 
-    if (flock(fd, LOCK_EX) < 0) {
+    while (flock(fd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
         close(fd);
         return -1;
     }
 
     return fd;
 }
+
 
 static void unlock_payment_state(int fd)
 {
