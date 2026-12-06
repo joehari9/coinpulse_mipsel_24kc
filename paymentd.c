@@ -324,6 +324,7 @@ static void unlock_payment_state(int fd)
 }
 
 
+
 static int process_pending(void)
 {
     FILE *fp = fopen(PENDING_FILE, "r");
@@ -356,40 +357,48 @@ static int process_pending(void)
 
     while (fgets(line, sizeof(line), fp)) {
 
+        /* Baris terlalu panjang atau terpotong */
         if (!strchr(line, '\n') && !feof(fp)) {
-            fprintf(stderr,
-                    "Event terlalu panjang, pending dipertahankan.\n");
+            fprintf(stderr, "Event terlalu panjang!\n");
             result = -1;
             break;
         }
 
         if (parse_event(line, &id, &timestamp,
                         &nominal, &pulses) < 0) {
-            fprintf(stderr,
-                    "Format event tidak valid, pending dipertahankan.\n");
+            fprintf(stderr, "Format event tidak valid!\n");
             result = -1;
             break;
         }
 
         (void)pulses;
 
+        /* Hindari pemrosesan ulang */
         if (id <= state.last_event_id)
             continue;
 
         int credited = 0;
+        long long now = (long long)time(NULL);
 
         if (state.active &&
             timestamp >= state.started_at &&
             timestamp <= state.coin_deadline &&
-            timestamp <= (long long)time(NULL) &&
+            timestamp <= now &&
             nominal > 0 &&
-            state.balance <= LLONG_MAX - nominal) {
+            state.balance <= LLONG_MAX - nominal &&
+            timestamp <= LLONG_MAX - 60) {
 
             state.balance += nominal;
-            state.coin_deadline = timestamp + 60;
+
+            long long new_deadline = timestamp + 60;
+
+            if (new_deadline > state.coin_deadline)
+                state.coin_deadline = new_deadline;
+
             credited = 1;
         }
 
+        /* Tandai event sudah diproses */
         state.last_event_id = id;
 
         if (save_state(&state) < 0) {
@@ -399,11 +408,15 @@ static int process_pending(void)
         }
 
         if (credited) {
-            printf("Event %llu dikreditkan: Rp%lld, saldo Rp%lld\n",
-                   id, nominal, state.balance);
+            printf(
+                "Event %llu dikreditkan: Rp%lld, saldo Rp%lld\n",
+                id, nominal, state.balance
+            );
         } else {
-            printf("Event %llu diabaikan: Rp%lld\n",
-                   id, nominal);
+            printf(
+                "Event %llu diabaikan: Rp%lld\n",
+                id, nominal
+            );
         }
 
         fflush(stdout);
@@ -414,6 +427,7 @@ static int process_pending(void)
 
     fclose(fp);
 
+    /* Pending hanya dihapus jika semua event berhasil diproses */
     if (result == 0) {
         if (unlink(PENDING_FILE) < 0 && errno != ENOENT)
             result = -1;
