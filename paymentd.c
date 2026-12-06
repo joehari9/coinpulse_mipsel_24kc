@@ -490,12 +490,18 @@ static void serve_socket_once(int server_fd)
                     "\"balance\":%lld,"
                     "\"last_event_id\":%llu,"
                     "\"started_at\":%lld,"
-                    "\"expires_at\":%lld}\n",
+                    "\"expires_at\":%lld,"
+                    "\"coin_deadline\":%lld,"
+                    "\"owner_ip\":\"%s\","
+                    "\"owner_mac\":\"%s\"}\n",
                     state.active,
                     state.balance,
                     state.last_event_id,
                     state.started_at,
-                    state.expires_at);
+                    state.expires_at,
+                    state.coin_deadline,
+                    state.owner_ip,
+                    state.owner_mac);
             } else {
                 snprintf(response, sizeof(response),
                     "{\"success\":false,"
