@@ -1190,6 +1190,193 @@ cleanup:
 }
 
 
+static void handle_commit(
+    const char *ip,
+    const char *mac,
+    char *response,
+    size_t response_size
+)
+{
+    struct in_addr addr;
+
+    if (inet_pton(AF_INET, ip, &addr) != 1 ||
+        !valid_mac(mac)) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"invalid_identity\"}\n");
+        return;
+    }
+
+    /*
+     * Selesaikan seluruh event sebelum saldo dikunci.
+     */
+    if (flush_event_queue() < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_flush_failed\"}\n");
+        return;
+    }
+
+    int lockfd = lock_payment_state();
+
+    if (lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_lock_failed\"}\n");
+        return;
+    }
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_read_failed\"}\n");
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    /*
+     * COMMIT sebelumnya sudah berhasil.
+     * Kembalikan hasil yang tersimpan agar idempotent.
+     */
+    if (state.committed == 1 || state.committed == 2) {
+
+        if (strcmp(state.owner_ip, ip) != 0 ||
+            strcasecmp(state.owner_mac, mac) != 0) {
+
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"session_owner_mismatch\"}\n");
+
+            unlock_payment_state(lockfd);
+            return;
+        }
+
+        long long duration_minutes =
+            (state.paid_amount / 500) * 30;
+
+        snprintf(response, response_size,
+                 "{\"success\":true,"
+                 "\"action\":\"already_committed\","
+                 "\"committed\":%d,"
+                 "\"paid_amount\":%lld,"
+                 "\"duration_minutes\":%lld,"
+                 "\"expires_at\":%lld}\n",
+                 state.committed,
+                 state.paid_amount,
+                 duration_minutes,
+                 state.expires_at);
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    /*
+     * Harus ada sesi aktif.
+     */
+    if (!state.active) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"no_active_session\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    /*
+     * Hanya pemilik sesi yang boleh melakukan COMMIT.
+     */
+    if (strcmp(state.owner_ip, ip) != 0 ||
+        strcasecmp(state.owner_mac, mac) != 0) {
+
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"session_owner_mismatch\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    /*
+     * Saldo harus positif dan kelipatan Rp500.
+     */
+    if (state.balance <= 0 ||
+        state.balance % 500 != 0) {
+
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"invalid_balance\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    long long units = state.balance / 500;
+
+    /*
+     * Cegah overflow ketika menghitung durasi.
+     */
+    if (units > LLONG_MAX / 1800) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"duration_overflow\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    long long duration_seconds = units * 1800;
+    long long duration_minutes = units * 30;
+    long long now = (long long)time(NULL);
+
+    if (now <= 0 ||
+        now > LLONG_MAX - duration_seconds) {
+
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"clock_error\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    /*
+     * Simpan hasil pembayaran secara permanen.
+     */
+    state.paid_amount = state.balance;
+    state.committed_at = now;
+    state.expires_at = now + duration_seconds;
+
+    state.balance = 0;
+    state.active = 0;
+    state.committed = 1;
+
+    if (save_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_save_failed\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    snprintf(response, response_size,
+             "{\"success\":true,"
+             "\"action\":\"committed\","
+             "\"committed\":%d,"
+             "\"paid_amount\":%lld,"
+             "\"duration_minutes\":%lld,"
+             "\"expires_at\":%lld}\n",
+             state.committed,
+             state.paid_amount,
+             duration_minutes,
+             state.expires_at);
+
+    unlock_payment_state(lockfd);
+}
+
+
 int main(void)
 {
     signal(SIGINT, handle_signal);
