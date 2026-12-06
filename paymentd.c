@@ -780,19 +780,30 @@ int main(void)
     if (socket_fd < 0)
         return 1;
 
+    
     while (running) {
-        serve_socket_once(socket_fd);
-        if (access(PENDING_FILE, F_OK) == 0) {
-            process_pending();
-        } else {
-            int rotated = rotate_queue();
+    serve_socket_once(socket_fd);
 
-            if (rotated > 0)
-                process_pending();
+    if (access(PENDING_FILE, F_OK) == 0) {
+        if (process_pending() < 0)
+            fprintf(stderr,
+                    "Pemrosesan pending gagal, akan dicoba kembali.\n");
+    } else {
+        int rotated = rotate_queue();
+
+        if (rotated > 0) {
+            if (process_pending() < 0)
+                fprintf(stderr,
+                        "Pemrosesan pending gagal, akan dicoba kembali.\n");
+        } else if (rotated < 0) {
+            fprintf(stderr,
+                    "Rotasi antrean gagal, akan dicoba kembali.\n");
         }
-
-        sleep(1);
     }
+
+    sleep(1);
+}
+
 
     close(socket_fd);
     unlink(SOCKET_FILE);
