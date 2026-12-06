@@ -115,6 +115,7 @@ static int save_state(const PaymentState *s)
     return 0;
 }
 
+
 static int load_state(PaymentState *s)
 {
     FILE *fp = fopen(STATE_FILE, "r");
@@ -124,27 +125,53 @@ static int load_state(PaymentState *s)
             return -1;
 
         memset(s, 0, sizeof(*s));
+        snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
+        snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
+
         return save_state(s);
     }
 
-    int count = fscanf(
-        fp,
+    char line[512];
+
+    if (!fgets(line, sizeof(line), fp)) {
+        fclose(fp);
+        return -1;
+    }
+
+    fclose(fp);
+
+    memset(s, 0, sizeof(*s));
+
+    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
+    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
+
+    int count = sscanf(
+        line,
         "{\"active\":%d,\"balance\":%lld,"
         "\"last_event_id\":%llu,"
-        "\"started_at\":%lld,\"expires_at\":%lld}",
+        "\"started_at\":%lld,\"expires_at\":%lld,"
+        "\"coin_deadline\":%lld,"
+        "\"owner_ip\":\"%15[^\"]\","
+        "\"owner_mac\":\"%17[^\"]\"}",
         &s->active,
         &s->balance,
         &s->last_event_id,
         &s->started_at,
-        &s->expires_at
+        &s->expires_at,
+        &s->coin_deadline,
+        s->owner_ip,
+        s->owner_mac
     );
 
-    fclose(fp);
+    if (count == 5) {
+        s->coin_deadline = 0;
+        return 0;
+    }
 
-    if (count != 5)
-        return -1;
+    if (count == 8)
+        return 0;
 
-    return 0;
+    return -1;
 }
 
 static int parse_event(
