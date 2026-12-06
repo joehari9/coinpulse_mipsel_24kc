@@ -10,6 +10,8 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/time.h>
+#include <arpa/inet.h>
+#include <time.h>
 
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #define SOCKET_BUFFER 512
