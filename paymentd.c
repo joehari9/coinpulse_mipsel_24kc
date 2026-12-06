@@ -1193,8 +1193,13 @@ request_received:
                  "\"error\":\"unknown_command\"}\n");
     }
 
-    write_all(client, response, strlen(response));
-    close(client);
+    if (write_all(client, response, strlen(response)) < 0) {
+    fprintf(stderr, "Gagal mengirim respons socket: %s\n",
+            strerror(errno));
+}
+
+close(client);
+        
 }
 
 
