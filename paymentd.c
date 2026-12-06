@@ -164,6 +164,7 @@ static int save_state(const PaymentState *s)
 
 
 
+
 static int load_state(PaymentState *s)
 {
     FILE *fp = fopen(STATE_FILE, "r");
@@ -203,13 +204,16 @@ static int load_state(PaymentState *s)
 
     int count;
     int consumed = 0;
+    int migrate = 0;
 
     memset(s, 0, sizeof(*s));
 
     snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
     snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
 
-    /* Coba format terbaru: 8 field. */
+    /*
+     * Coba format baru: 11 field.
+     */
     count = sscanf(
         line,
         "{\"active\":%d,\"balance\":%lld,"
@@ -217,7 +221,9 @@ static int load_state(PaymentState *s)
         "\"started_at\":%lld,\"expires_at\":%lld,"
         "\"coin_deadline\":%lld,"
         "\"owner_ip\":\"%15[^\"]\","
-        "\"owner_mac\":\"%17[^\"]\"}%n",
+        "\"owner_mac\":\"%17[^\"]\","
+        "\"committed\":%d,\"paid_amount\":%lld,"
+        "\"committed_at\":%lld}%n",
         &s->active,
         &s->balance,
         &s->last_event_id,
@@ -226,10 +232,79 @@ static int load_state(PaymentState *s)
         &s->coin_deadline,
         s->owner_ip,
         s->owner_mac,
+        &s->committed,
+        &s->paid_amount,
+        &s->committed_at,
         &consumed
     );
 
-    if (count == 8) {
+    if (count != 11) {
+        /*
+         * Format 11 field gagal.
+         * Coba format sebelumnya: 8 field.
+         */
+        memset(s, 0, sizeof(*s));
+
+        snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
+        snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
+
+        consumed = 0;
+
+        count = sscanf(
+            line,
+            "{\"active\":%d,\"balance\":%lld,"
+            "\"last_event_id\":%llu,"
+            "\"started_at\":%lld,\"expires_at\":%lld,"
+            "\"coin_deadline\":%lld,"
+            "\"owner_ip\":\"%15[^\"]\","
+            "\"owner_mac\":\"%17[^\"]\"}%n",
+            &s->active,
+            &s->balance,
+            &s->last_event_id,
+            &s->started_at,
+            &s->expires_at,
+            &s->coin_deadline,
+            s->owner_ip,
+            s->owner_mac,
+            &consumed
+        );
+
+        if (count == 8) {
+            migrate = 1;
+        } else {
+            /*
+             * Format 8 field gagal.
+             * Coba format lama: 5 field.
+             */
+            memset(s, 0, sizeof(*s));
+
+            snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
+            snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
+
+            consumed = 0;
+
+            count = sscanf(
+                line,
+                "{\"active\":%d,\"balance\":%lld,"
+                "\"last_event_id\":%llu,"
+                "\"started_at\":%lld,\"expires_at\":%lld}%n",
+                &s->active,
+                &s->balance,
+                &s->last_event_id,
+                &s->started_at,
+                &s->expires_at,
+                &consumed
+            );
+
+            if (count != 5)
+                return -1;
+
+            migrate = 1;
+            s->coin_deadline = 0;
+        }
+    }
+
+    /* Pastikan tidak ada karakter tambahan. */
     while (line[consumed] == ' ' ||
            line[consumed] == '\t' ||
            line[consumed] == '\r' ||
@@ -239,13 +314,23 @@ static int load_state(PaymentState *s)
     if (line[consumed] != '\0')
         return -1;
 
+    /* Validasi nilai state. */
     if ((s->active != 0 && s->active != 1) ||
         s->balance < 0 ||
         s->started_at < 0 ||
         s->expires_at < 0 ||
-        s->coin_deadline < 0)
+        s->coin_deadline < 0 ||
+        s->committed < 0 ||
+        s->committed > 2 ||
+        s->paid_amount < 0 ||
+        s->committed_at < 0)
         return -1;
 
+    /* State yang sudah committed tidak boleh menerima koin. */
+    if (s->committed != 0 && s->active != 0)
+        return -1;
+
+    /* Validasi identitas pemilik sesi. */
     if (strcmp(s->owner_ip, "-") != 0) {
         struct in_addr addr;
 
@@ -257,59 +342,22 @@ static int load_state(PaymentState *s)
         return -1;
     }
 
+    /*
+     * Tolak migrasi jika sesi lama masih aktif
+     * dan formatnya belum memiliki identitas pemilik.
+     */
+    if (migrate && count == 5 && s->active == 1) {
+        fprintf(stderr,
+                "State lama memiliki active=1. "
+                "Migrasi ditolak; periksa state secara manual.\n");
+        return -1;
+    }
+
+    /* Simpan ulang state lama dalam format 11 field. */
+    if (migrate)
+        return save_state(s);
+
     return 0;
-}
-
-    /* Format terbaru gagal: coba format lama yang tepat. */
-    memset(s, 0, sizeof(*s));
-
-    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
-    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
-
-    consumed = 0;
-
-    count = sscanf(
-        line,
-        "{\"active\":%d,\"balance\":%lld,"
-        "\"last_event_id\":%llu,"
-        "\"started_at\":%lld,\"expires_at\":%lld}%n",
-        &s->active,
-        &s->balance,
-        &s->last_event_id,
-        &s->started_at,
-        &s->expires_at,
-        &consumed
-    );
-
-    if (count != 5)
-        return -1;
-
-    while (line[consumed] == ' ' ||
-           line[consumed] == '\t' ||
-           line[consumed] == '\r' ||
-           line[consumed] == '\n')
-        consumed++;
-
-    if (line[consumed] != '\0')
-        return -1;
-
-    if ((s->active != 0 && s->active != 1) ||
-    s->balance < 0 ||
-    s->started_at < 0 ||
-    s->expires_at < 0)
-    return -1;
-
-/* Tolak migrasi jika sesi lama masih aktif. */
-if (s->active == 1) {
-    fprintf(stderr,
-            "State lama memiliki active=1. "
-            "Migrasi ditolak; periksa state secara manual.\n");
-    return -1;
-}
-
-s->coin_deadline = 0;
-
-return save_state(s);
 }
 
 
