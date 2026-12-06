@@ -1198,68 +1198,47 @@ request_received:
 }
 
 
+
+/*
+ * LOCK_FILE harus sudah dikunci oleh pemanggil.
+ */
 static int flush_event_queue(void)
 {
-    int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
-
-    if (lockfd < 0) {
-        perror("Membuka event lock");
-        return -1;
-    }
-
-    while (flock(lockfd, LOCK_EX) < 0) {
-        if (errno == EINTR)
-            continue;
-
-        perror("Mengunci event queue");
-        close(lockfd);
-        return -1;
-    }
-
-    int result = -1;
-
     /*
      * Proses pending lama terlebih dahulu.
      */
     if (access(PENDING_FILE, F_OK) == 0) {
         if (process_pending() < 0) {
-            fprintf(stderr, "Gagal memproses pending lama!\n");
-            goto cleanup;
+            fprintf(stderr,
+                    "Gagal memproses pending lama!\n");
+            return -1;
         }
     }
 
     /*
-     * Karena LOCK_FILE masih kita pegang,
-     * koin tidak dapat menambahkan event baru.
+     * Pindahkan event baru menjadi pending.
+     * Pemanggil masih memegang LOCK_FILE.
      */
     int rotated = rotate_queue_locked();
 
     if (rotated < 0) {
-        fprintf(stderr, "Gagal merotasi event queue!\n");
-        goto cleanup;
+        fprintf(stderr,
+                "Gagal merotasi event queue!\n");
+        return -1;
     }
 
     /*
-     * Proses event yang baru saja dipindahkan.
+     * Proses event yang baru dipindahkan.
      */
     if (rotated > 0) {
         if (process_pending() < 0) {
-            fprintf(stderr, "Gagal memproses pending baru!\n");
-            goto cleanup;
+            fprintf(stderr,
+                    "Gagal memproses pending baru!\n");
+            return -1;
         }
     }
 
-    /*
-     * Tidak ada event lain yang bisa masuk selama
-     * LOCK_FILE masih dipegang.
-     */
-    result = 0;
-
-cleanup:
-    flock(lockfd, LOCK_UN);
-    close(lockfd);
-
-    return result;
+    return 0;
 }
 
 
