@@ -332,7 +332,7 @@ static void unlock_payment_state(int fd)
 
 static int process_pending(void)
 {
-    FILE *fp = fopen(PENDING_FILE, "r");
+    FILE *fp = fopen(PENDING_FILE, "r+");
 
     if (!fp)
         return errno == ENOENT ? 0 : -1;
@@ -355,22 +355,124 @@ static int process_pending(void)
     }
 
     char line[BUFFER_SIZE];
+
     unsigned long long id;
     long long timestamp, nominal;
     int pulses;
+
     int result = 0;
 
-    while (fgets(line, sizeof(line), fp)) {
+    while (1) {
+        long line_start = ftell(fp);
 
-        /* Baris terlalu panjang atau terpotong */
-        if (!strchr(line, '\n') && !feof(fp)) {
+        if (line_start < 0) {
+            fprintf(stderr, "Gagal membaca posisi pending!\n");
+            result = -1;
+            break;
+        }
+
+        if (!fgets(line, sizeof(line), fp))
+            break;
+
+        int has_newline = strchr(line, '\n') != NULL;
+
+        /*
+         * Baris memenuhi buffer tetapi belum mencapai newline
+         * dan belum EOF: kemungkinan event terlalu panjang.
+         * Jangan dipotong atau dikarantina.
+         */
+        if (!has_newline && !feof(fp)) {
             fprintf(stderr, "Event terlalu panjang!\n");
             result = -1;
             break;
         }
 
-        if (parse_event(line, &id, &timestamp,
-                        &nominal, &pulses) < 0) {
+        /*
+         * Validasi event.
+         */
+        if (parse_event(
+                line,
+                &id,
+                &timestamp,
+                &nominal,
+                &pulses
+            ) < 0) {
+
+            /*
+             * Hanya baris terakhir tanpa newline yang gagal
+             * diparse yang boleh masuk karantina.
+             */
+            if (!has_newline && feof(fp)) {
+                size_t tail_len = strlen(line);
+
+                int badfd = open(
+                    BAD_FILE,
+                    O_WRONLY | O_CREAT | O_APPEND,
+                    0600
+                );
+
+                if (badfd < 0) {
+                    perror("Membuka file karantina");
+                    result = -1;
+                    break;
+                }
+
+                int bad_result = write_all(
+                    badfd,
+                    line,
+                    tail_len
+                );
+
+                if (bad_result == 0)
+                    bad_result = write_all(badfd, "\n", 1);
+
+                if (bad_result == 0 && fsync(badfd) < 0)
+                    bad_result = -1;
+
+                if (close(badfd) < 0)
+                    bad_result = -1;
+
+                if (bad_result < 0) {
+                    perror("Menyimpan event karantina");
+                    result = -1;
+                    break;
+                }
+
+                /*
+                 * Kembali ke awal baris yang rusak,
+                 * lalu buang bagian tersebut dari pending.
+                 */
+                if (fseek(fp, line_start, SEEK_SET) < 0) {
+                    perror("Mengatur posisi pending");
+                    result = -1;
+                    break;
+                }
+
+                if (ftruncate(fileno(fp), (off_t)line_start) < 0) {
+                    perror("Memotong pending");
+                    result = -1;
+                    break;
+                }
+
+                if (fsync(fileno(fp)) < 0) {
+                    perror("Menyimpan perubahan pending");
+                    result = -1;
+                    break;
+                }
+
+                printf(
+                    "Event terakhir tidak lengkap dipindahkan ke %s\n",
+                    BAD_FILE
+                );
+
+                break;
+            }
+
+            /*
+             * Baris yang sudah memiliki newline tetapi rusak
+             * bukan dianggap potongan append. Pending ditahan
+             * agar tidak ada event yang diam-diam dibuang.
+             */
             fprintf(stderr, "Format event tidak valid!\n");
             result = -1;
             break;
@@ -378,7 +480,9 @@ static int process_pending(void)
 
         (void)pulses;
 
-        /* Hindari pemrosesan ulang */
+        /*
+         * Event yang sudah pernah diproses tidak dikreditkan lagi.
+         */
         if (id <= state.last_event_id)
             continue;
 
@@ -403,7 +507,10 @@ static int process_pending(void)
             credited = 1;
         }
 
-        /* Tandai event sudah diproses */
+        /*
+         * ID tetap dicatat meskipun event tidak memenuhi
+         * syarat untuk dikreditkan.
+         */
         state.last_event_id = id;
 
         if (save_state(&state) < 0) {
@@ -415,12 +522,15 @@ static int process_pending(void)
         if (credited) {
             printf(
                 "Event %llu dikreditkan: Rp%lld, saldo Rp%lld\n",
-                id, nominal, state.balance
+                id,
+                nominal,
+                state.balance
             );
         } else {
             printf(
                 "Event %llu diabaikan: Rp%lld\n",
-                id, nominal
+                id,
+                nominal
             );
         }
 
@@ -432,10 +542,15 @@ static int process_pending(void)
 
     fclose(fp);
 
-    /* Pending hanya dihapus jika semua event berhasil diproses */
+    /*
+     * Pending dihapus hanya jika semua event yang tersisa
+     * sudah diproses atau potongan terakhir berhasil dikarantina.
+     */
     if (result == 0) {
-        if (unlink(PENDING_FILE) < 0 && errno != ENOENT)
+        if (unlink(PENDING_FILE) < 0 && errno != ENOENT) {
+            perror("Menghapus pending");
             result = -1;
+        }
     }
 
     unlock_payment_state(lockfd);
