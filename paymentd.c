@@ -36,6 +36,10 @@ typedef struct {
     long long coin_deadline;
     char owner_ip[16];
     char owner_mac[18];
+
+    int committed;
+    long long paid_amount;
+    long long committed_at;
 } PaymentState;
 
 /* Function prototypes */
