@@ -177,6 +177,7 @@ static int load_state(PaymentState *s)
     return -1;
 }
 
+
 static int parse_event(
     const char *line,
     unsigned long long *id,
@@ -185,16 +186,40 @@ static int parse_event(
     int *pulses
 )
 {
-    return sscanf(
+    int consumed = 0;
+
+    if (sscanf(
         line,
         "{\"id\":%llu,\"time\":%lld,"
-        "\"nominal\":%lld,\"pulsa\":%d}",
+        "\"nominal\":%lld,\"pulsa\":%d}%n",
         id,
         timestamp,
         nominal,
-        pulses
-    ) == 4 ? 0 : -1;
+        pulses,
+        &consumed
+    ) != 4)
+        return -1;
+
+    /* Pastikan tidak ada karakter tambahan */
+    while (line[consumed] == ' ' ||
+           line[consumed] == '\t' ||
+           line[consumed] == '\r' ||
+           line[consumed] == '\n')
+        consumed++;
+
+    if (line[consumed] != '\0')
+        return -1;
+
+    /* Validasi nilai event */
+    if (*id == 0 ||
+        *timestamp <= 0 ||
+        *nominal <= 0 ||
+        *pulses <= 0)
+        return -1;
+
+    return 0;
 }
+
 
 /*
  * Ambil antrean dengan lock bersama CoinPulse.
