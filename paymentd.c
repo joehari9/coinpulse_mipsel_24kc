@@ -137,7 +137,8 @@ static int save_state(const PaymentState *s)
     if (result == 0 && fsync(fd) < 0)
         result = -1;
 
-    close(fd);
+    if (close(fd) < 0 && result == 0)
+    result = -1;
 
     if (result < 0) {
         unlink(temp);
