@@ -828,6 +828,7 @@ static int valid_mac(const char *mac)
 }
 
 
+
 static void handle_start(
     const char *ip,
     const char *mac,
@@ -876,6 +877,19 @@ static void handle_start(
 
     int resumed = 0;
 
+    /*
+     * COMMIT sudah dilakukan, tetapi autentikasi
+     * openNDS belum dikonfirmasi.
+     */
+    if (state.committed == 1) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"commit_pending\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
     if (state.active) {
 
         if (strcmp(state.owner_ip, ip) != 0 ||
@@ -889,16 +903,24 @@ static void handle_start(
             return;
         }
 
-        /* Perangkat sama: saldo tetap, timer diperpanjang */
+        /* Perangkat sama: saldo tetap, timer diperpanjang. */
         resumed = 1;
 
     } else {
 
-        /* Membuat sesi baru */
+        /*
+         * Membuat sesi baru.
+         * last_event_id sengaja tidak direset.
+         */
         state.active = 1;
         state.balance = 0;
         state.started_at = now;
         state.expires_at = 0;
+        state.coin_deadline = 0;
+
+        state.committed = 0;
+        state.paid_amount = 0;
+        state.committed_at = 0;
 
         snprintf(state.owner_ip,
                  sizeof(state.owner_ip), "%s", ip);
@@ -907,7 +929,7 @@ static void handle_start(
                  sizeof(state.owner_mac), "%s", mac);
     }
 
-        if (now > LLONG_MAX - 60) {
+    if (now > LLONG_MAX - 60) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"clock_overflow\"}\n");
@@ -917,7 +939,7 @@ static void handle_start(
     }
 
     state.coin_deadline = now + 60;
-            
+
     if (save_state(&state) < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
@@ -940,6 +962,7 @@ static void handle_start(
 
     unlock_payment_state(lockfd);
 }
+
 
 
 static void serve_socket_once(int server_fd)
