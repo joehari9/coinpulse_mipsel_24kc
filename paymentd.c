@@ -126,29 +126,61 @@ static int save_state(const PaymentState *s)
     char temp[160];
     char data[384];
 
+    /*
+     * Pastikan string IP dan MAC memiliki terminator.
+     */
+    if (memchr(s->owner_ip, '\0', sizeof(s->owner_ip)) == NULL ||
+        memchr(s->owner_mac, '\0', sizeof(s->owner_mac)) == NULL)
+        return -1;
+
+    /*
+     * Validasi pasangan IP dan MAC.
+     */
+    if (strcmp(s->owner_ip, "-") == 0) {
+        if (strcmp(s->owner_mac, "-") != 0)
+            return -1;
+    } else {
+        struct in_addr addr;
+
+        if (inet_pton(AF_INET, s->owner_ip, &addr) != 1 ||
+            !valid_mac(s->owner_mac))
+            return -1;
+    }
+
+    if ((s->active != 0 && s->active != 1) ||
+        s->balance < 0 ||
+        s->started_at < 0 ||
+        s->expires_at < 0 ||
+        s->coin_deadline < 0 ||
+        s->committed < 0 ||
+        s->committed > 2 ||
+        s->paid_amount < 0 ||
+        s->committed_at < 0)
+        return -1;
+        
     snprintf(temp, sizeof(temp), "%s.tmp", STATE_FILE);
 
     int len = snprintf(
-    data, sizeof(data),
-    "{\"active\":%d,\"balance\":%lld,"
-    "\"last_event_id\":%llu,"
-    "\"started_at\":%lld,\"expires_at\":%lld,"
-    "\"coin_deadline\":%lld,"
-    "\"owner_ip\":\"%s\",\"owner_mac\":\"%s\","
-    "\"committed\":%d,\"paid_amount\":%lld,"
-    "\"committed_at\":%lld}\n",
-    s->active,
-    s->balance,
-    s->last_event_id,
-    s->started_at,
-    s->expires_at,
-    s->coin_deadline,
-    s->owner_ip,
-    s->owner_mac,
-    s->committed,
-    s->paid_amount,
-    s->committed_at
-);
+        data, sizeof(data),
+        "{\"active\":%d,\"balance\":%lld,"
+        "\"last_event_id\":%llu,"
+        "\"started_at\":%lld,\"expires_at\":%lld,"
+        "\"coin_deadline\":%lld,"
+        "\"owner_ip\":\"%s\",\"owner_mac\":\"%s\","
+        "\"committed\":%d,\"paid_amount\":%lld,"
+        "\"committed_at\":%lld}\n",
+        s->active,
+        s->balance,
+        s->last_event_id,
+        s->started_at,
+        s->expires_at,
+        s->coin_deadline,
+        s->owner_ip,
+        s->owner_mac,
+        s->committed,
+        s->paid_amount,
+        s->committed_at
+    );
 
     if (len < 0 || (size_t)len >= sizeof(data))
         return -1;
@@ -164,7 +196,7 @@ static int save_state(const PaymentState *s)
         result = -1;
 
     if (close(fd) < 0 && result == 0)
-    result = -1;
+        result = -1;
 
     if (result < 0) {
         unlink(temp);
@@ -180,231 +212,365 @@ static int save_state(const PaymentState *s)
 }
 
 
-
-
-static int load_state(PaymentState *s)
+static int expect_text(const char **p, const char *text)
 {
-    FILE *fp = fopen(STATE_FILE, "r");
+    size_t len = strlen(text);
 
-    if (!fp) {
-        if (errno != ENOENT)
+    if (strncmp(*p, text, len) != 0)
+        return -1;
+
+    *p += len;
+    return 0;
+}
+
+
+static int parse_state_uint(
+    const char **p,
+    unsigned long long *value
+)
+{
+    char *end;
+
+    if (**p < '0' || **p > '9')
+        return -1;
+
+    errno = 0;
+
+    unsigned long long result = strtoull(*p, &end, 10);
+
+    if (errno == ERANGE || end == *p)
+        return -1;
+
+    *value = result;
+    *p = end;
+
+    return 0;
+}
+
+
+static int parse_state_ll(
+    const char **p,
+    long long *value
+)
+{
+    unsigned long long result;
+
+    if (parse_state_uint(p, &result) < 0)
+        return -1;
+
+    if (result > LLONG_MAX)
+        return -1;
+
+    *value = (long long)result;
+
+    return 0;
+}
+
+
+static int parse_state_int(
+    const char **p,
+    int *value
+)
+{
+    unsigned long long result;
+
+    if (parse_state_uint(p, &result) < 0)
+        return -1;
+
+    if (result > INT_MAX)
+        return -1;
+
+    *value = (int)result;
+
+    return 0;
+}
+
+
+static int parse_state_string(
+    const char **p,
+    char *output,
+    size_t output_size
+)
+{
+    if (**p != '"')
+        return -1;
+
+    (*p)++;
+
+    size_t i = 0;
+
+    while (**p != '\0' && **p != '"') {
+        unsigned char c = (unsigned char)**p;
+
+        /* String hanya menerima karakter sederhana. */
+        if (c < 0x20 || c == '\\')
             return -1;
 
-        memset(s, 0, sizeof(*s));
-        snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
-        snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
+        if (i + 1 >= output_size)
+            return -1;
 
-        return save_state(s);
+        output[i++] = **p;
+        (*p)++;
     }
 
-    char line[512];
-
-    if (!fgets(line, sizeof(line), fp)) {
-        fclose(fp);
+    if (**p != '"')
         return -1;
-    }
 
-    /* Tolak file yang terlalu panjang atau memiliki baris tambahan. */
-    if (!strchr(line, '\n') && !feof(fp)) {
-        fclose(fp);
-        return -1;
-    }
+    (*p)++;
 
-    int extra = fgetc(fp);
+    output[i] = '\0';
 
-    if (extra != EOF || ferror(fp)) {
-        fclose(fp);
-        return -1;
-    }
+    return 0;
+}
 
-    fclose(fp);
 
-    int count;
-    int consumed = 0;
-    int migrate = 0;
+static int parse_state_line(
+    const char *line,
+    PaymentState *s,
+    int fields
+)
+{
+    const char *p = line;
 
     memset(s, 0, sizeof(*s));
 
     snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
     snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
 
-    /*
-     * Coba format baru: 11 field.
-     */
-    count = sscanf(
-        line,
-        "{\"active\":%d,\"balance\":%lld,"
-        "\"last_event_id\":%llu,"
-        "\"started_at\":%lld,\"expires_at\":%lld,"
-        "\"coin_deadline\":%lld,"
-        "\"owner_ip\":\"%15[^\"]\","
-        "\"owner_mac\":\"%17[^\"]\","
-        "\"committed\":%d,\"paid_amount\":%lld,"
-        "\"committed_at\":%lld}%n",
-        &s->active,
-        &s->balance,
-        &s->last_event_id,
-        &s->started_at,
-        &s->expires_at,
-        &s->coin_deadline,
-        s->owner_ip,
-        s->owner_mac,
-        &s->committed,
-        &s->paid_amount,
-        &s->committed_at,
-        &consumed
-    );
-
-    if (count != 11) {
-        /*
-         * Format 11 field gagal.
-         * Coba format sebelumnya: 8 field.
-         */
-        memset(s, 0, sizeof(*s));
-
-        snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
-        snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
-
-        consumed = 0;
-
-        count = sscanf(
-            line,
-            "{\"active\":%d,\"balance\":%lld,"
-            "\"last_event_id\":%llu,"
-            "\"started_at\":%lld,\"expires_at\":%lld,"
-            "\"coin_deadline\":%lld,"
-            "\"owner_ip\":\"%15[^\"]\","
-            "\"owner_mac\":\"%17[^\"]\"}%n",
-            &s->active,
-            &s->balance,
-            &s->last_event_id,
-            &s->started_at,
-            &s->expires_at,
-            &s->coin_deadline,
-            s->owner_ip,
-            s->owner_mac,
-            &consumed
-        );
-
-        if (count == 8) {
-            migrate = 1;
-        } else {
-            /*
-             * Format 8 field gagal.
-             * Coba format lama: 5 field.
-             */
-            memset(s, 0, sizeof(*s));
-
-            snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
-            snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
-
-            consumed = 0;
-
-            count = sscanf(
-                line,
-                "{\"active\":%d,\"balance\":%lld,"
-                "\"last_event_id\":%llu,"
-                "\"started_at\":%lld,\"expires_at\":%lld}%n",
-                &s->active,
-                &s->balance,
-                &s->last_event_id,
-                &s->started_at,
-                &s->expires_at,
-                &consumed
-            );
-
-            if (count != 5)
-                return -1;
-
-            migrate = 1;
-            s->coin_deadline = 0;
-        }
-    }
-
-    /* Pastikan tidak ada karakter tambahan. */
-    while (line[consumed] == ' ' ||
-           line[consumed] == '\t' ||
-           line[consumed] == '\r' ||
-           line[consumed] == '\n')
-        consumed++;
-
-    if (line[consumed] != '\0')
+    if (expect_text(&p, "{\"active\":") < 0 ||
+        parse_state_int(&p, &s->active) < 0 ||
+        expect_text(&p, ",\"balance\":") < 0 ||
+        parse_state_ll(&p, &s->balance) < 0 ||
+        expect_text(&p, ",\"last_event_id\":") < 0 ||
+        parse_state_uint(&p, &s->last_event_id) < 0 ||
+        expect_text(&p, ",\"started_at\":") < 0 ||
+        parse_state_ll(&p, &s->started_at) < 0 ||
+        expect_text(&p, ",\"expires_at\":") < 0 ||
+        parse_state_ll(&p, &s->expires_at) < 0)
         return -1;
 
-    /* Validasi nilai state. */
-    if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 ||
-        s->started_at < 0 ||
-        s->expires_at < 0 ||
-        s->coin_deadline < 0 ||
-        s->committed < 0 ||
-        s->committed > 2 ||
-        s->paid_amount < 0 ||
-        s->committed_at < 0)
-        return -1;
-
-    /*
-     * Validasi konsistensi transaksi.
-     */
-
-    if (s->committed == 0) {
-        if (s->paid_amount != 0 ||
-            s->committed_at != 0)
+    if (fields >= 8) {
+        if (expect_text(&p, ",\"coin_deadline\":") < 0 ||
+            parse_state_ll(&p, &s->coin_deadline) < 0 ||
+            expect_text(&p, ",\"owner_ip\":") < 0 ||
+            parse_state_string(
+                &p, s->owner_ip, sizeof(s->owner_ip)
+            ) < 0 ||
+            expect_text(&p, ",\"owner_mac\":") < 0 ||
+            parse_state_string(
+                &p, s->owner_mac, sizeof(s->owner_mac)
+            ) < 0)
             return -1;
     }
 
-    if (s->committed == 1 || s->committed == 2) {
-        if (s->active != 0 ||
-            s->balance != 0 ||
-            s->paid_amount <= 0 ||
-            s->paid_amount % 500 != 0 ||
-            s->committed_at <= 0)
+    if (fields == 11) {
+        if (expect_text(&p, ",\"committed\":") < 0 ||
+            parse_state_int(&p, &s->committed) < 0 ||
+            expect_text(&p, ",\"paid_amount\":") < 0 ||
+            parse_state_ll(&p, &s->paid_amount) < 0 ||
+            expect_text(&p, ",\"committed_at\":") < 0 ||
+            parse_state_ll(&p, &s->committed_at) < 0)
             return -1;
-
-        long long units = s->paid_amount / 500;
-
-        if (units > LLONG_MAX / 1800)
-            return -1;
-
-        long long duration = units * 1800;
-
-        if (s->committed_at > LLONG_MAX - duration)
-            return -1;
-
-        if (s->expires_at != s->committed_at + duration)
-            return -1;
-        }
-
-    /* Validasi identitas pemilik sesi. */
-    if (strcmp(s->owner_ip, "-") != 0) {
-        struct in_addr addr;
-
-        if (inet_pton(AF_INET, s->owner_ip, &addr) != 1 ||
-            !valid_mac(s->owner_mac))
-            return -1;
-
-    } else if (strcmp(s->owner_mac, "-") != 0) {
-        return -1;
     }
 
-    /*
-     * Tolak migrasi jika sesi lama masih aktif
-     * dan formatnya belum memiliki identitas pemilik.
-     */
-    if (migrate && count == 5 && s->active == 1) {
-        fprintf(stderr,
-                "State lama memiliki active=1. "
-                "Migrasi ditolak; periksa state secara manual.\n");
+    if (expect_text(&p, "}") < 0)
         return -1;
-    }
 
-    /* Simpan ulang state lama dalam format 11 field. */
-    if (migrate)
-        return save_state(s);
+    while (*p == ' ' || *p == '\t' ||
+           *p == '\r' || *p == '\n')
+        p++;
+
+    if (*p != '\0')
+        return -1;
 
     return 0;
 }
 
+
+
+static int load_state(PaymentState *s)
+{
+FILE *fp = fopen(STATE_FILE, "r");
+
+if (!fp) {  
+    if (errno != ENOENT)  
+        return -1;  
+
+    memset(s, 0, sizeof(*s));  
+    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");  
+    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");  
+
+    return save_state(s);  
+}  
+
+char line[512];  
+
+if (!fgets(line, sizeof(line), fp)) {  
+    fclose(fp);  
+    return -1;  
+}  
+
+/* Tolak file yang terlalu panjang atau memiliki baris tambahan. */  
+if (!strchr(line, '\n') && !feof(fp)) {  
+    fclose(fp);  
+    return -1;  
+}  
+
+int extra = fgetc(fp);  
+
+if (extra != EOF || ferror(fp)) {  
+    fclose(fp);  
+    return -1;  
+}  
+
+fclose(fp);  
+
+
+int count = 0;  
+int migrate = 0;  
+
+/*  
+ * Coba format terbaru: 11 field.  
+ */  
+if (parse_state_line(line, s, 11) == 0) {  
+    count = 11;  
+} else if (parse_state_line(line, s, 8) == 0) {  
+    /*  
+     * Format sebelumnya: 8 field.  
+     */  
+    count = 8;  
+    migrate = 1;  
+} else if (parse_state_line(line, s, 5) == 0) {  
+    /*  
+     * Format lama: 5 field.  
+     */  
+    count = 5;  
+    migrate = 1;  
+    s->coin_deadline = 0;  
+} else {  
+    fprintf(stderr, "Format payment state tidak valid.\n");  
+    return -1;  
+}  
+
+/* Validasi nilai state. */  
+if ((s->active != 0 && s->active != 1) ||  
+    s->balance < 0 ||  
+    s->started_at < 0 ||  
+    s->expires_at < 0 ||  
+    s->coin_deadline < 0 ||  
+    s->committed < 0 ||  
+    s->committed > 2 ||  
+    s->paid_amount < 0 ||  
+    s->committed_at < 0)  
+    return -1;  
+
+/*  
+ * Validasi konsistensi transaksi.  
+ */  
+
+if (s->committed == 0) {  
+    if (s->paid_amount != 0 ||  
+        s->committed_at != 0)  
+        return -1;  
+}  
+
+if (s->committed == 1 || s->committed == 2) {  
+    if (s->active != 0 ||  
+        s->balance != 0 ||  
+        s->paid_amount <= 0 ||  
+        s->paid_amount % 500 != 0 ||  
+        s->committed_at <= 0)  
+        return -1;  
+
+    long long units = s->paid_amount / 500;  
+
+    if (units > LLONG_MAX / 1800)  
+        return -1;  
+
+    long long duration = units * 1800;  
+
+    if (s->committed_at > LLONG_MAX - duration)  
+        return -1;  
+
+    if (s->expires_at != s->committed_at + duration)  
+        return -1;  
+}  
+
+/* Validasi identitas pemilik sesi. */  
+if (strcmp(s->owner_ip, "-") != 0) {  
+    struct in_addr addr;  
+
+    if (inet_pton(AF_INET, s->owner_ip, &addr) != 1 ||  
+        !valid_mac(s->owner_mac))  
+        return -1;  
+
+} else if (strcmp(s->owner_mac, "-") != 0) {  
+    return -1;  
+}  
+
+/*  
+ * Tolak migrasi jika sesi lama masih aktif  
+ * dan formatnya belum memiliki identitas pemilik.  
+ */  
+if (migrate && count == 5 && s->active == 1) {  
+    fprintf(stderr,  
+            "State lama memiliki active=1. "  
+            "Migrasi ditolak; periksa state secara manual.\n");  
+    return -1;  
+}  
+
+/* Simpan ulang state lama dalam format 11 field. */  
+if (migrate)  
+    return save_state(s);  
+
+return 0;
+
+}
+
+static int parse_unsigned(
+    const char **p,
+    unsigned long long *value
+)
+{
+    char *end;
+
+    if (**p < '0' || **p > '9')
+        return -1;
+
+    errno = 0;
+    unsigned long long result = strtoull(*p, &end, 10);
+
+    if (errno == ERANGE || end == *p)
+        return -1;
+
+    *value = result;
+    *p = end;
+
+    return 0;
+}
+
+
+static int parse_signed(
+    const char **p,
+    long long *value
+)
+{
+    char *end;
+
+    if (**p < '0' || **p > '9')
+        return -1;
+
+    errno = 0;
+    long long result = strtoll(*p, &end, 10);
+
+    if (errno == ERANGE || end == *p)
+        return -1;
+
+    *value = result;
+    *p = end;
+
+    return 0;
+}
 
 static int parse_event(
     const char *line,
@@ -414,36 +580,65 @@ static int parse_event(
     int *pulses
 )
 {
-    int consumed = 0;
+    const char *p = line;
+    unsigned long long event_id;
+    long long event_time;
+    long long event_nominal;
+    long long event_pulses;
 
-    if (sscanf(
-        line,
-        "{\"id\":%llu,\"time\":%lld,"
-        "\"nominal\":%lld,\"pulsa\":%d}%n",
-        id,
-        timestamp,
-        nominal,
-        pulses,
-        &consumed
-    ) != 4)
+    if (strncmp(p, "{\"id\":", 6) != 0)
         return -1;
 
-    /* Pastikan tidak ada karakter tambahan */
-    while (line[consumed] == ' ' ||
-           line[consumed] == '\t' ||
-           line[consumed] == '\r' ||
-           line[consumed] == '\n')
-        consumed++;
+    p += 6;
 
-    if (line[consumed] != '\0')
+    if (parse_unsigned(&p, &event_id) < 0)
         return -1;
 
-    /* Validasi nilai event */
-    if (*id == 0 ||
-        *timestamp <= 0 ||
-        *nominal <= 0 ||
-        *pulses <= 0)
+    if (strncmp(p, ",\"time\":", 8) != 0)
         return -1;
+
+    p += 8;
+
+    if (parse_signed(&p, &event_time) < 0)
+        return -1;
+
+    if (strncmp(p, ",\"nominal\":", 11) != 0)
+        return -1;
+
+    p += 11;
+
+    if (parse_signed(&p, &event_nominal) < 0)
+        return -1;
+
+    if (strncmp(p, ",\"pulsa\":", 9) != 0)
+        return -1;
+
+    p += 9;
+
+    if (parse_signed(&p, &event_pulses) < 0)
+        return -1;
+
+    if (*p++ != '}')
+        return -1;
+
+    while (*p == ' ' || *p == '\t' ||
+           *p == '\r' || *p == '\n')
+        p++;
+
+    if (*p != '\0')
+        return -1;
+
+    if (event_id == 0 ||
+        event_time <= 0 ||
+        event_nominal <= 0 ||
+        event_pulses <= 0 ||
+        event_pulses > INT_MAX)
+        return -1;
+
+    *id = event_id;
+    *timestamp = event_time;
+    *nominal = event_nominal;
+    *pulses = (int)event_pulses;
 
     return 0;
 }
@@ -468,7 +663,8 @@ static int rotate_queue_locked(void)
     if (fd < 0)
         return -1;
 
-    close(fd);
+    if (close(fd) < 0)
+        return -1;
 
     if (stat(EVENT_FILE, &st) < 0)
         return -1;
@@ -518,8 +714,11 @@ static int rotate_queue(void)
 
     int result = rotate_queue_locked();
 
-    flock(lockfd, LOCK_UN);
-    close(lockfd);
+    if (flock(lockfd, LOCK_UN) < 0)
+        result = -1;
+
+    if (close(lockfd) < 0)
+        result = -1;
 
     return result;
 }
@@ -771,7 +970,10 @@ static int process_pending(void)
     if (ferror(fp))
         result = -1;
 
-    fclose(fp);
+    if (fclose(fp) != 0) {
+        perror("Menutup pending");
+        result = -1;
+    }
 
     /*
      * Pending dihapus hanya jika semua event yang tersisa
@@ -951,7 +1153,17 @@ static void handle_start(
             return;
         }
 
-        /* Perangkat sama: saldo tetap, timer diperpanjang. */
+        /* Jendela pemasukan koin sudah habis. */
+        if (now >= state.coin_deadline) {
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"coin_window_expired\"}\n");
+
+            unlock_payment_state(lockfd);
+            return;
+        }
+
+        /* Perangkat sama: saldo tetap. */
         resumed = 1;
 
     } else {
@@ -1029,12 +1241,12 @@ static void serve_socket_once(int server_fd)
         .tv_usec = 0
     };
 
-        if (setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+    if (setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
                    &timeout, sizeof(timeout)) < 0) {
         perror("Mengatur socket timeout");
         close(client);
         return;
-}
+    }
     char request[SOCKET_BUFFER];
     char response[SOCKET_BUFFER];
 
@@ -1059,6 +1271,10 @@ static void serve_socket_once(int server_fd)
             break;
 
         for (ssize_t i = 0; i < n; i++) {
+            if (request[pos + i] == '\0') {
+                close(client);
+                return;
+            }
             if (request[pos + i] == '\n' ||
                 request[pos + i] == '\r') {
                 pos += (size_t)i;
@@ -1368,7 +1584,7 @@ static void handle_commit(
      * COMMIT sebelumnya sudah berhasil.
      * Kembalikan hasil tersimpan agar idempotent.
      */
-        if (state.committed == 1 || state.committed == 2) {
+    if (state.committed == 1 || state.committed == 2) {
 
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
@@ -1679,8 +1895,7 @@ int main(void)
         }
 
         sleep(1);
-}
-
+    }
 
     close(socket_fd);
     unlink(SOCKET_FILE);
