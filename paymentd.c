@@ -522,10 +522,10 @@ int main(void)
     int socket_fd = setup_socket();
 
     if (socket_fd < 0)
-    return 1;
+        return 1;
 
     while (running) {
-
+        serve_socket_once(socket_fd);
         if (access(PENDING_FILE, F_OK) == 0) {
             process_pending();
         } else {
