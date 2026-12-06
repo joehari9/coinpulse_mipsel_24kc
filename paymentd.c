@@ -12,6 +12,7 @@
 #include <sys/time.h>
 #include <arpa/inet.h>
 #include <time.h>
+#include <limits.h>
 
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #define SOCKET_BUFFER 512
@@ -292,6 +293,7 @@ static void unlock_payment_state(int fd)
     }
 }
 
+
 static int process_pending(void)
 {
     FILE *fp = fopen(PENDING_FILE, "r");
@@ -299,7 +301,6 @@ static int process_pending(void)
     if (!fp)
         return errno == ENOENT ? 0 : -1;
 
-    /* Kunci state pembayaran */
     int lockfd = lock_payment_state();
 
     if (lockfd < 0) {
@@ -340,17 +341,23 @@ static int process_pending(void)
             break;
         }
 
-        (void)timestamp;
         (void)pulses;
 
         if (id <= state.last_event_id)
             continue;
 
-        if (state.active) {
-            fprintf(stderr,
-                    "Sesi aktif ditemukan, pemrosesan saldo belum diaktifkan.\n");
-            result = -1;
-            break;
+        int credited = 0;
+
+        if (state.active &&
+            timestamp >= state.started_at &&
+            timestamp <= state.coin_deadline &&
+            timestamp <= (long long)time(NULL) &&
+            nominal > 0 &&
+            state.balance <= LLONG_MAX - nominal) {
+
+            state.balance += nominal;
+            state.coin_deadline = timestamp + 60;
+            credited = 1;
         }
 
         state.last_event_id = id;
@@ -361,8 +368,14 @@ static int process_pending(void)
             break;
         }
 
-        printf("Event %llu diamati: Rp%lld (belum ada sesi)\n",
-               id, nominal);
+        if (credited) {
+            printf("Event %llu dikreditkan: Rp%lld, saldo Rp%lld\n",
+                   id, nominal, state.balance);
+        } else {
+            printf("Event %llu diabaikan: Rp%lld\n",
+                   id, nominal);
+        }
+
         fflush(stdout);
     }
 
@@ -376,7 +389,6 @@ static int process_pending(void)
             result = -1;
     }
 
-    /* Lepaskan kunci state */
     unlock_payment_state(lockfd);
 
     return result;
