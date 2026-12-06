@@ -13,11 +13,11 @@
 #include <arpa/inet.h>
 #include <time.h>
 #include <limits.h>
-#include <stdint.h>
+#include <sys/types.h>
 
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #define SOCKET_BUFFER 512
-
+#define BAD_FILE "/tmp/coin-events.bad"
 #define EVENT_FILE   "/tmp/coin-events.log"
 #define PENDING_FILE "/tmp/coin-events.pending"
 #define LOCK_FILE    "/tmp/coin-events.lock"
