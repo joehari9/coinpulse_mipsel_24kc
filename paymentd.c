@@ -66,7 +66,7 @@ static int write_all(int fd, const char *data, size_t len)
 static int save_state(const PaymentState *s)
 {
     char temp[160];
-    char data[256];
+    char data[384];
 
     snprintf(temp, sizeof(temp), "%s.tmp", STATE_FILE);
 
@@ -74,12 +74,17 @@ static int save_state(const PaymentState *s)
         data, sizeof(data),
         "{\"active\":%d,\"balance\":%lld,"
         "\"last_event_id\":%llu,"
-        "\"started_at\":%lld,\"expires_at\":%lld}\n",
+        "\"started_at\":%lld,\"expires_at\":%lld,"
+        "\"coin_deadline\":%lld,"
+        "\"owner_ip\":\"%s\",\"owner_mac\":\"%s\"}\n",
         s->active,
         s->balance,
         s->last_event_id,
         s->started_at,
-        s->expires_at
+        s->expires_at,
+        s->coin_deadline,
+        s->owner_ip,
+        s->owner_mac
     );
 
     if (len < 0 || (size_t)len >= sizeof(data))
