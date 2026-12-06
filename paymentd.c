@@ -879,8 +879,12 @@ static void serve_socket_once(int server_fd)
         .tv_usec = 0
     };
 
-    setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
-               &timeout, sizeof(timeout));
+    if (setsockopt(client, SOL_SOCKET, SO_RCVTIMEO,
+               &timeout, sizeof(timeout)) < 0) {
+    perror("Mengatur socket timeout");
+    close(client);
+    return;
+}
 
     char request[SOCKET_BUFFER];
     char response[SOCKET_BUFFER];
