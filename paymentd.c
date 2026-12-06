@@ -920,13 +920,8 @@ static void serve_socket_once(int server_fd)
             break;
 
         for (ssize_t i = 0; i < n; i++) {
-            if (request[pos + i] == '\n') {
-                pos += (size_t)i;
-                complete = 1;
-                goto request_received;
-            }
-
-            if (request[pos + i] == '\r') {
+            if (request[pos + i] == '\n' ||
+                request[pos + i] == '\r') {
                 pos += (size_t)i;
                 complete = 1;
                 goto request_received;
@@ -940,11 +935,10 @@ request_received:
 
     request[pos] = '\0';
 
-    if (!complete && pos == 0) {
+    if (!complete) {
         close(client);
         return;
-}
-
+    }
     if (strcmp(request, "PING") == 0) {
 
         snprintf(response, sizeof(response),
