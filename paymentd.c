@@ -219,24 +219,35 @@ static int load_state(PaymentState *s)
     );
 
     if (count == 8) {
-        while (line[consumed] == ' ' ||
-               line[consumed] == '\t' ||
-               line[consumed] == '\r' ||
-               line[consumed] == '\n')
-            consumed++;
+    while (line[consumed] == ' ' ||
+           line[consumed] == '\t' ||
+           line[consumed] == '\r' ||
+           line[consumed] == '\n')
+        consumed++;
 
-        if (line[consumed] != '\0')
+    if (line[consumed] != '\0')
+        return -1;
+
+    if ((s->active != 0 && s->active != 1) ||
+        s->balance < 0 ||
+        s->started_at < 0 ||
+        s->expires_at < 0 ||
+        s->coin_deadline < 0)
+        return -1;
+
+    if (strcmp(s->owner_ip, "-") != 0) {
+        struct in_addr addr;
+
+        if (inet_pton(AF_INET, s->owner_ip, &addr) != 1 ||
+            !valid_mac(s->owner_mac))
             return -1;
 
-        if ((s->active != 0 && s->active != 1) ||
-            s->balance < 0 ||
-            s->started_at < 0 ||
-            s->expires_at < 0 ||
-            s->coin_deadline < 0)
-            return -1;
-
-        return 0;
+    } else if (strcmp(s->owner_mac, "-") != 0) {
+        return -1;
     }
+
+    return 0;
+}
 
     /* Format terbaru gagal: coba format lama yang tepat. */
     memset(s, 0, sizeof(*s));
