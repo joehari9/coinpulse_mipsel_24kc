@@ -13,6 +13,7 @@
 #include <arpa/inet.h>
 #include <time.h>
 #include <limits.h>
+#include <stdint.h>
 
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #define SOCKET_BUFFER 512
