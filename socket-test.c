@@ -17,24 +17,34 @@ int main(int argc, char *argv[])
                 "Penggunaan:\n"
                 "  %s PING\n"
                 "  %s STATUS\n"
-                "  %s START IP MAC\n",
-                argv[0], argv[0], argv[0]);
+                "  %s START IP MAC\n"
+                "  %s COMMIT IP MAC\n"
+                "  %s ACK IP MAC\n",
+                argv[0], argv[0], argv[0],
+                argv[0], argv[0]);
         return 1;
     }
 
+    int has_identity =
+        strcmp(argv[1], "START") == 0 ||
+        strcmp(argv[1], "COMMIT") == 0 ||
+        strcmp(argv[1], "ACK") == 0;
+
     if (strcmp(argv[1], "PING") != 0 &&
         strcmp(argv[1], "STATUS") != 0 &&
-        strcmp(argv[1], "START") != 0) {
+        !has_identity) {
         fprintf(stderr, "Perintah tidak dikenal\n");
         return 1;
     }
 
-    if (strcmp(argv[1], "START") == 0 && argc != 4) {
-        fprintf(stderr, "START membutuhkan IP dan MAC\n");
+    if (has_identity && argc != 4) {
+        fprintf(stderr,
+                "%s membutuhkan IP dan MAC\n",
+                argv[1]);
         return 1;
     }
 
-    if (strcmp(argv[1], "START") != 0 && argc != 2) {
+    if (!has_identity && argc != 2) {
         fprintf(stderr, "Argumen tidak sesuai\n");
         return 1;
     }
@@ -50,8 +60,14 @@ int main(int argc, char *argv[])
     memset(&addr, 0, sizeof(addr));
 
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path),
-             "%s", SOCKET_FILE);
+
+    if (snprintf(addr.sun_path, sizeof(addr.sun_path),
+                 "%s", SOCKET_FILE) >=
+        (int)sizeof(addr.sun_path)) {
+        fprintf(stderr, "Path socket terlalu panjang\n");
+        close(fd);
+        return 1;
+    }
 
     if (connect(fd, (struct sockaddr *)&addr,
                 sizeof(addr)) < 0) {
@@ -62,30 +78,80 @@ int main(int argc, char *argv[])
 
     char request[128];
 
-    if (strcmp(argv[1], "START") == 0) {
-        snprintf(request, sizeof(request),
-                 "START %s %s\n", argv[2], argv[3]);
+    int len;
+
+    if (has_identity) {
+        len = snprintf(request, sizeof(request),
+                       "%s %s %s\n",
+                       argv[1], argv[2], argv[3]);
     } else {
-        snprintf(request, sizeof(request), "%s\n", argv[1]);
+        len = snprintf(request, sizeof(request),
+                       "%s\n", argv[1]);
     }
 
-    if (write(fd, request, strlen(request)) < 0) {
-        perror("Gagal mengirim perintah");
+    if (len < 0 || len >= (int)sizeof(request)) {
+        fprintf(stderr, "Perintah terlalu panjang\n");
         close(fd);
         return 1;
     }
 
-    char response[512];
+    size_t sent = 0;
 
-    ssize_t n = read(fd, response, sizeof(response) - 1);
+    while (sent < (size_t)len) {
+        ssize_t n = write(fd, request + sent,
+                          (size_t)len - sent);
 
-    if (n <= 0) {
-        perror("Gagal membaca respons");
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+
+            perror("Gagal mengirim perintah");
+            close(fd);
+            return 1;
+        }
+
+        if (n == 0) {
+            fprintf(stderr, "Pengiriman terhenti\n");
+            close(fd);
+            return 1;
+        }
+
+        sent += (size_t)n;
+    }
+
+    char response[BUFFER_SIZE];
+    size_t received = 0;
+
+    while (received < sizeof(response) - 1) {
+        ssize_t n = read(fd,
+                         response + received,
+                         sizeof(response) - 1 - received);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+
+            perror("Gagal membaca respons");
+            close(fd);
+            return 1;
+        }
+
+        if (n == 0)
+            break;
+
+        received += (size_t)n;
+
+        if (memchr(response, '\n', received) != NULL)
+            break;
+    }
+
+    if (received == 0) {
+        fprintf(stderr, "Respons kosong dari Paymentd\n");
         close(fd);
         return 1;
     }
 
-    response[n] = '\0';
+    response[received] = '\0';
     printf("%s", response);
 
     close(fd);
