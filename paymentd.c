@@ -1125,6 +1125,70 @@ request_received:
 }
 
 
+static int flush_event_queue(void)
+{
+    int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+
+    if (lockfd < 0) {
+        perror("Membuka event lock");
+        return -1;
+    }
+
+    while (flock(lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
+        perror("Mengunci event queue");
+        close(lockfd);
+        return -1;
+    }
+
+    int result = -1;
+
+    /*
+     * Proses pending lama terlebih dahulu.
+     */
+    if (access(PENDING_FILE, F_OK) == 0) {
+        if (process_pending() < 0) {
+            fprintf(stderr, "Gagal memproses pending lama!\n");
+            goto cleanup;
+        }
+    }
+
+    /*
+     * Karena LOCK_FILE masih kita pegang,
+     * koin tidak dapat menambahkan event baru.
+     */
+    int rotated = rotate_queue_locked();
+
+    if (rotated < 0) {
+        fprintf(stderr, "Gagal merotasi event queue!\n");
+        goto cleanup;
+    }
+
+    /*
+     * Proses event yang baru saja dipindahkan.
+     */
+    if (rotated > 0) {
+        if (process_pending() < 0) {
+            fprintf(stderr, "Gagal memproses pending baru!\n");
+            goto cleanup;
+        }
+    }
+
+    /*
+     * Tidak ada event lain yang bisa masuk selama
+     * LOCK_FILE masih dipegang.
+     */
+    result = 0;
+
+cleanup:
+    flock(lockfd, LOCK_UN);
+    close(lockfd);
+
+    return result;
+}
+
 
 int main(void)
 {
