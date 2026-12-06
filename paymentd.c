@@ -1340,7 +1340,7 @@ static void handle_commit(
      * COMMIT sebelumnya sudah berhasil.
      * Kembalikan hasil tersimpan agar idempotent.
      */
-    if (state.committed == 1 || state.committed == 2) {
+        if (state.committed == 1 || state.committed == 2) {
 
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
@@ -1349,7 +1349,7 @@ static void handle_commit(
                      "{\"success\":false,"
                      "\"error\":\"session_owner_mismatch\"}\n");
 
-           } else {
+        } else {
             long long units = state.paid_amount / 500;
 
             if (state.paid_amount <= 0 ||
@@ -1381,13 +1381,13 @@ static void handle_commit(
                      state.paid_amount,
                      duration_minutes,
                      state.expires_at);
-}
+        }
 
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
-    }
+}
 
     if (!state.active) {
         snprintf(response, response_size,
