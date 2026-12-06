@@ -285,14 +285,22 @@ static int load_state(PaymentState *s)
         return -1;
 
     if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 ||
-        s->started_at < 0 ||
-        s->expires_at < 0)
-        return -1;
+    s->balance < 0 ||
+    s->started_at < 0 ||
+    s->expires_at < 0)
+    return -1;
 
-    s->coin_deadline = 0;
+/* Tolak migrasi jika sesi lama masih aktif. */
+if (s->active == 1) {
+    fprintf(stderr,
+            "State lama memiliki active=1. "
+            "Migrasi ditolak; periksa state secara manual.\n");
+    return -1;
+}
 
-    return save_state(s);
+s->coin_deadline = 0;
+
+return save_state(s);
 }
 
 
