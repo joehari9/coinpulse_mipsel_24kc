@@ -1051,23 +1051,29 @@ request_received:
 
             if (load_state(&state) == 0) {
                 snprintf(response, sizeof(response),
-                    "{\"success\":true,"
-                    "\"active\":%d,"
-                    "\"balance\":%lld,"
-                    "\"last_event_id\":%llu,"
-                    "\"started_at\":%lld,"
-                    "\"expires_at\":%lld,"
-                    "\"coin_deadline\":%lld,"
-                    "\"owner_ip\":\"%s\","
-                    "\"owner_mac\":\"%s\"}\n",
-                    state.active,
-                    state.balance,
-                    state.last_event_id,
-                    state.started_at,
-                    state.expires_at,
-                    state.coin_deadline,
-                    state.owner_ip,
-                    state.owner_mac);
+                "{\"success\":true,"
+                "\"active\":%d,"
+                "\"balance\":%lld,"
+                "\"last_event_id\":%llu,"
+                "\"started_at\":%lld,"
+                "\"expires_at\":%lld,"
+                "\"coin_deadline\":%lld,"
+                "\"owner_ip\":\"%s\","
+                "\"owner_mac\":\"%s\","
+                "\"committed\":%d,"
+                "\"paid_amount\":%lld,"
+                "\"committed_at\":%lld}\n",
+                state.active,
+                state.balance,
+                state.last_event_id,
+                state.started_at,
+                state.expires_at,
+                state.coin_deadline,
+                state.owner_ip,
+                state.owner_mac,
+                state.committed,
+                state.paid_amount,
+                state.committed_at);
             } else {
                 snprintf(response, sizeof(response),
                     "{\"success\":false,"
