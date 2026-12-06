@@ -38,6 +38,7 @@ jobs:
           fi
 
       
+
       - name: Compile MIPS binaries
         run: |
           SDK="$PWD/$SDK_DIR"
@@ -57,8 +58,11 @@ jobs:
           "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
             -o paymentd paymentd.c
 
-          file koin paymentd
-          ls -lh koin paymentd
+          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
+            -o socket-test socket-test.c
+
+          file koin paymentd socket-test
+          ls -lh koin paymentd socket-test
 
       - name: Upload binaries
         uses: actions/upload-artifact@v4
@@ -67,3 +71,5 @@ jobs:
           path: |
             koin
             paymentd
+            socket-test
+
