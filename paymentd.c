@@ -633,6 +633,7 @@ static int process_pending(void)
 
 //soket
 
+
 static int setup_socket(void)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -646,8 +647,13 @@ static int setup_socket(void)
     memset(&addr, 0, sizeof(addr));
 
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof(addr.sun_path),
-             "%s", SOCKET_FILE);
+
+    if (snprintf(addr.sun_path, sizeof(addr.sun_path),
+                 "%s", SOCKET_FILE) >= sizeof(addr.sun_path)) {
+        fprintf(stderr, "Path Unix socket terlalu panjang!\n");
+        close(fd);
+        return -1;
+    }
 
     unlink(SOCKET_FILE);
 
@@ -673,8 +679,14 @@ static int setup_socket(void)
     }
 
     int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0)
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    if (flags < 0 ||
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        perror("Gagal mengatur socket nonblocking");
+        close(fd);
+        unlink(SOCKET_FILE);
+        return -1;
+    }
 
     printf("Unix socket aktif: %s\n", SOCKET_FILE);
     fflush(stdout);
