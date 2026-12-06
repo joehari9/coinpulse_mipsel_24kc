@@ -37,6 +37,38 @@ typedef struct {
     char owner_mac[18];
 } PaymentState;
 
+/* Function prototypes */
+
+static int write_all(int fd, const char *data, size_t len);
+
+static int save_state(const PaymentState *s);
+static int load_state(PaymentState *s);
+
+static int parse_event(
+    const char *line,
+    unsigned long long *id,
+    long long *timestamp,
+    long long *nominal,
+    int *pulses
+);
+
+static int rotate_queue(void);
+static int lock_payment_state(void);
+static void unlock_payment_state(int fd);
+static int process_pending(void);
+
+static int valid_mac(const char *mac);
+
+static void handle_start(
+    const char *ip,
+    const char *mac,
+    char *response,
+    size_t response_size
+);
+
+static void serve_socket_once(int server_fd);
+static int setup_socket(void);
+
 static volatile sig_atomic_t running = 1;
 
 static void handle_signal(int sig)
