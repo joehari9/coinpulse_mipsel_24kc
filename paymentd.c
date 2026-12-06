@@ -165,7 +165,7 @@ static int load_state(PaymentState *s)
 
     if (count == 5) {
         s->coin_deadline = 0;
-        return 0;
+        return save_state(s);
     }
 
     if (count == 8)
