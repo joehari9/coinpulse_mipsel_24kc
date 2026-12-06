@@ -398,7 +398,8 @@ static int rotate_queue(void)
     if (fd < 0)
         goto cleanup;
 
-    close(fd);
+    if (close(fd) < 0)
+    goto cleanup;
 
     result = 1;
 
