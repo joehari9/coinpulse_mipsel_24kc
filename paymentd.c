@@ -28,6 +28,9 @@ typedef struct {
     unsigned long long last_event_id;
     long long started_at;
     long long expires_at;
+    long long coin_deadline;
+    char owner_ip[16];
+    char owner_mac[18];
 } PaymentState;
 
 static volatile sig_atomic_t running = 1;
