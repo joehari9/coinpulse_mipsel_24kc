@@ -1349,9 +1349,26 @@ static void handle_commit(
                      "{\"success\":false,"
                      "\"error\":\"session_owner_mismatch\"}\n");
 
-        } else {
-            long long duration_minutes =
-                (state.paid_amount / 500) * 30;
+           } else {
+            long long units = state.paid_amount / 500;
+
+            if (state.paid_amount <= 0 ||
+                state.paid_amount % 500 != 0 ||
+                units > LLONG_MAX / 1800 ||
+                state.committed_at <= 0 ||
+                state.expires_at <= state.committed_at) {
+
+                snprintf(response, response_size,
+                         "{\"success\":false,"
+                         "\"error\":\"committed_state_invalid\"}\n");
+
+                unlock_payment_state(state_lockfd);
+                flock(event_lockfd, LOCK_UN);
+                close(event_lockfd);
+                return;
+            }
+
+            long long duration_minutes = units * 30;
 
             snprintf(response, response_size,
                      "{\"success\":true,"
@@ -1364,7 +1381,7 @@ static void handle_commit(
                      state.paid_amount,
                      duration_minutes,
                      state.expires_at);
-        }
+}
 
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
