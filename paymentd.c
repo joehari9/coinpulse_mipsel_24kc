@@ -57,10 +57,27 @@ static int parse_event(
     int *pulses
 );
 
+static int rotate_queue_locked(void);
 static int rotate_queue(void);
+static int flush_event_queue(void);
+
 static int lock_payment_state(void);
 static void unlock_payment_state(int fd);
 static int process_pending(void);
+
+static void handle_commit(
+    const char *ip,
+    const char *mac,
+    char *response,
+    size_t response_size
+);
+
+static void handle_ack(
+    const char *ip,
+    const char *mac,
+    char *response,
+    size_t response_size
+);
 
 static int valid_mac(const char *mac);
 
