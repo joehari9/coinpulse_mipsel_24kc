@@ -120,6 +120,7 @@ static int save_state(const PaymentState *s)
 }
 
 
+
 static int load_state(PaymentState *s)
 {
     FILE *fp = fopen(STATE_FILE, "r");
@@ -142,21 +143,38 @@ static int load_state(PaymentState *s)
         return -1;
     }
 
+    /* Tolak file yang terlalu panjang atau memiliki baris tambahan. */
+    if (!strchr(line, '\n') && !feof(fp)) {
+        fclose(fp);
+        return -1;
+    }
+
+    int extra = fgetc(fp);
+
+    if (extra != EOF || ferror(fp)) {
+        fclose(fp);
+        return -1;
+    }
+
     fclose(fp);
+
+    int count;
+    int consumed = 0;
 
     memset(s, 0, sizeof(*s));
 
     snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
     snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
 
-    int count = sscanf(
+    /* Coba format terbaru: 8 field. */
+    count = sscanf(
         line,
         "{\"active\":%d,\"balance\":%lld,"
         "\"last_event_id\":%llu,"
         "\"started_at\":%lld,\"expires_at\":%lld,"
         "\"coin_deadline\":%lld,"
         "\"owner_ip\":\"%15[^\"]\","
-        "\"owner_mac\":\"%17[^\"]\"}",
+        "\"owner_mac\":\"%17[^\"]\"}%n",
         &s->active,
         &s->balance,
         &s->last_event_id,
@@ -164,18 +182,72 @@ static int load_state(PaymentState *s)
         &s->expires_at,
         &s->coin_deadline,
         s->owner_ip,
-        s->owner_mac
+        s->owner_mac,
+        &consumed
     );
 
-    if (count == 5) {
-        s->coin_deadline = 0;
-        return save_state(s);
+    if (count == 8) {
+        while (line[consumed] == ' ' ||
+               line[consumed] == '\t' ||
+               line[consumed] == '\r' ||
+               line[consumed] == '\n')
+            consumed++;
+
+        if (line[consumed] != '\0')
+            return -1;
+
+        if ((s->active != 0 && s->active != 1) ||
+            s->balance < 0 ||
+            s->started_at < 0 ||
+            s->expires_at < 0 ||
+            s->coin_deadline < 0)
+            return -1;
+
+        return 0;
     }
 
-    if (count == 8)
-        return 0;
+    /* Format terbaru gagal: coba format lama yang tepat. */
+    memset(s, 0, sizeof(*s));
 
-    return -1;
+    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
+    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
+
+    consumed = 0;
+
+    count = sscanf(
+        line,
+        "{\"active\":%d,\"balance\":%lld,"
+        "\"last_event_id\":%llu,"
+        "\"started_at\":%lld,\"expires_at\":%lld}%n",
+        &s->active,
+        &s->balance,
+        &s->last_event_id,
+        &s->started_at,
+        &s->expires_at,
+        &consumed
+    );
+
+    if (count != 5)
+        return -1;
+
+    while (line[consumed] == ' ' ||
+           line[consumed] == '\t' ||
+           line[consumed] == '\r' ||
+           line[consumed] == '\n')
+        consumed++;
+
+    if (line[consumed] != '\0')
+        return -1;
+
+    if ((s->active != 0 && s->active != 1) ||
+        s->balance < 0 ||
+        s->started_at < 0 ||
+        s->expires_at < 0)
+        return -1;
+
+    s->coin_deadline = 0;
+
+    return save_state(s);
 }
 
 
