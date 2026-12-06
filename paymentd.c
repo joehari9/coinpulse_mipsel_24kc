@@ -1242,6 +1242,7 @@ static int flush_event_queue(void)
 }
 
 
+
 static void handle_commit(
     const char *ip,
     const char *mac,
@@ -1260,21 +1261,60 @@ static void handle_commit(
     }
 
     /*
-     * Selesaikan seluruh event sebelum saldo dikunci.
+     * Ambil LOCK_FILE terlebih dahulu.
+     * koin tidak dapat menulis event selama COMMIT.
+     */
+    int event_lockfd = open(
+        LOCK_FILE,
+        O_CREAT | O_RDWR,
+        0600
+    );
+
+    if (event_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_lock_failed\"}\n");
+        return;
+    }
+
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
+        close(event_lockfd);
+
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_lock_failed\"}\n");
+        return;
+    }
+
+    /*
+     * Proses semua event sebelum saldo dikunci.
+     * LOCK_FILE tetap dipegang.
      */
     if (flush_event_queue() < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"event_flush_failed\"}\n");
+
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
-    int lockfd = lock_payment_state();
+    /*
+     * Baru sekarang ambil STATE_LOCK_FILE.
+     */
+    int state_lockfd = lock_payment_state();
 
-    if (lockfd < 0) {
+    if (state_lockfd < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"state_lock_failed\"}\n");
+
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
@@ -1284,13 +1324,16 @@ static void handle_commit(
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"state_read_failed\"}\n");
-        unlock_payment_state(lockfd);
+
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
     /*
      * COMMIT sebelumnya sudah berhasil.
-     * Kembalikan hasil yang tersimpan agar idempotent.
+     * Kembalikan hasil tersimpan agar idempotent.
      */
     if (state.committed == 1 || state.committed == 2) {
 
@@ -1301,44 +1344,40 @@ static void handle_commit(
                      "{\"success\":false,"
                      "\"error\":\"session_owner_mismatch\"}\n");
 
-            unlock_payment_state(lockfd);
-            return;
+        } else {
+            long long duration_minutes =
+                (state.paid_amount / 500) * 30;
+
+            snprintf(response, response_size,
+                     "{\"success\":true,"
+                     "\"action\":\"already_committed\","
+                     "\"committed\":%d,"
+                     "\"paid_amount\":%lld,"
+                     "\"duration_minutes\":%lld,"
+                     "\"expires_at\":%lld}\n",
+                     state.committed,
+                     state.paid_amount,
+                     duration_minutes,
+                     state.expires_at);
         }
 
-        long long duration_minutes =
-            (state.paid_amount / 500) * 30;
-
-        snprintf(response, response_size,
-                 "{\"success\":true,"
-                 "\"action\":\"already_committed\","
-                 "\"committed\":%d,"
-                 "\"paid_amount\":%lld,"
-                 "\"duration_minutes\":%lld,"
-                 "\"expires_at\":%lld}\n",
-                 state.committed,
-                 state.paid_amount,
-                 duration_minutes,
-                 state.expires_at);
-
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
-    /*
-     * Harus ada sesi aktif.
-     */
     if (!state.active) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"no_active_session\"}\n");
 
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
-    /*
-     * Hanya pemilik sesi yang boleh melakukan COMMIT.
-     */
     if (strcmp(state.owner_ip, ip) != 0 ||
         strcasecmp(state.owner_mac, mac) != 0) {
 
@@ -1346,13 +1385,12 @@ static void handle_commit(
                  "{\"success\":false,"
                  "\"error\":\"session_owner_mismatch\"}\n");
 
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
-    /*
-     * Saldo harus positif dan kelipatan Rp500.
-     */
     if (state.balance <= 0 ||
         state.balance % 500 != 0) {
 
@@ -1360,21 +1398,22 @@ static void handle_commit(
                  "{\"success\":false,"
                  "\"error\":\"invalid_balance\"}\n");
 
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
     long long units = state.balance / 500;
 
-    /*
-     * Cegah overflow ketika menghitung durasi.
-     */
     if (units > LLONG_MAX / 1800) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"duration_overflow\"}\n");
 
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
@@ -1389,13 +1428,12 @@ static void handle_commit(
                  "{\"success\":false,"
                  "\"error\":\"clock_error\"}\n");
 
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
-    /*
-     * Simpan hasil pembayaran secara permanen.
-     */
     state.paid_amount = state.balance;
     state.committed_at = now;
     state.expires_at = now + duration_seconds;
@@ -1409,7 +1447,9 @@ static void handle_commit(
                  "{\"success\":false,"
                  "\"error\":\"state_save_failed\"}\n");
 
-        unlock_payment_state(lockfd);
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
         return;
     }
 
@@ -1425,7 +1465,12 @@ static void handle_commit(
              duration_minutes,
              state.expires_at);
 
-    unlock_payment_state(lockfd);
+    /*
+     * Urutan pelepasan kebalikan dari pengambilan.
+     */
+    unlock_payment_state(state_lockfd);
+    flock(event_lockfd, LOCK_UN);
+    close(event_lockfd);
 }
 
 
