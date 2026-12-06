@@ -1406,6 +1406,93 @@ static void handle_commit(
 }
 
 
+static void handle_ack(
+    const char *ip,
+    const char *mac,
+    char *response,
+    size_t response_size
+)
+{
+    struct in_addr addr;
+
+    if (inet_pton(AF_INET, ip, &addr) != 1 ||
+        !valid_mac(mac)) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"invalid_identity\"}\n");
+        return;
+    }
+
+    int lockfd = lock_payment_state();
+
+    if (lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_lock_failed\"}\n");
+        return;
+    }
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_read_failed\"}\n");
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    if (strcmp(state.owner_ip, ip) != 0 ||
+        strcasecmp(state.owner_mac, mac) != 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"session_owner_mismatch\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    /*
+     * ACK yang sama boleh dikirim ulang.
+     */
+    if (state.committed == 2) {
+        snprintf(response, response_size,
+                 "{\"success\":true,"
+                 "\"action\":\"already_acknowledged\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    if (state.committed != 1) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"commit_not_pending\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    state.committed = 2;
+
+    if (save_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_save_failed\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    snprintf(response, response_size,
+             "{\"success\":true,"
+             "\"action\":\"acknowledged\","
+             "\"committed\":2}\n");
+
+    unlock_payment_state(lockfd);
+}
+
+
 int main(void)
 {
     signal(SIGINT, handle_signal);
