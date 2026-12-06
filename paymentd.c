@@ -434,6 +434,29 @@ static int setup_socket(void)
     return fd;
 }
 
+
+static int valid_mac(const char *mac)
+{
+    if (strlen(mac) != 17)
+        return 0;
+
+    for (int i = 0; i < 17; i++) {
+        if (i == 2 || i == 5 || i == 8 ||
+            i == 11 || i == 14) {
+            if (mac[i] != ':')
+                return 0;
+        } else {
+            if (!((mac[i] >= '0' && mac[i] <= '9') ||
+                  (mac[i] >= 'a' && mac[i] <= 'f') ||
+                  (mac[i] >= 'A' && mac[i] <= 'F')))
+                return 0;
+        }
+    }
+
+    return 1;
+}
+
+
 static void serve_socket_once(int server_fd)
 {
     int client = accept(server_fd, NULL, NULL);
