@@ -457,6 +457,111 @@ static int valid_mac(const char *mac)
 }
 
 
+static void handle_start(
+    const char *ip,
+    const char *mac,
+    char *response,
+    size_t response_size
+)
+{
+    struct in_addr addr;
+
+    if (inet_pton(AF_INET, ip, &addr) != 1 ||
+        !valid_mac(mac)) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"invalid_identity\"}\n");
+        return;
+    }
+
+    int lockfd = lock_payment_state();
+
+    if (lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_lock_failed\"}\n");
+        return;
+    }
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_read_failed\"}\n");
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    long long now = (long long)time(NULL);
+
+    if (now <= 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"clock_error\"}\n");
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    int resumed = 0;
+
+    if (state.active) {
+
+        if (strcmp(state.owner_ip, ip) != 0 ||
+            strcasecmp(state.owner_mac, mac) != 0) {
+
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"session_busy\"}\n");
+
+            unlock_payment_state(lockfd);
+            return;
+        }
+
+        /* Perangkat sama: saldo tetap, timer diperpanjang */
+        resumed = 1;
+
+    } else {
+
+        /* Membuat sesi baru */
+        state.active = 1;
+        state.balance = 0;
+        state.started_at = now;
+        state.expires_at = 0;
+
+        snprintf(state.owner_ip,
+                 sizeof(state.owner_ip), "%s", ip);
+
+        snprintf(state.owner_mac,
+                 sizeof(state.owner_mac), "%s", mac);
+    }
+
+    state.coin_deadline = now + 60;
+
+    if (save_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_save_failed\"}\n");
+
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    snprintf(response, response_size,
+             "{\"success\":true,"
+             "\"action\":\"%s\","
+             "\"active\":%d,"
+             "\"balance\":%lld,"
+             "\"coin_deadline\":%lld}\n",
+             resumed ? "resumed" : "started",
+             state.active,
+             state.balance,
+             state.coin_deadline);
+
+    unlock_payment_state(lockfd);
+}
+
+
 static void serve_socket_once(int server_fd)
 {
     int client = accept(server_fd, NULL, NULL);
