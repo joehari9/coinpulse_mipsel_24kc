@@ -641,6 +641,34 @@ static void serve_socket_once(int server_fd)
             unlock_payment_state(lockfd);
         }
 
+    
+    } else if (strncmp(request, "START ", 6) == 0) {
+
+        char ip[16];
+        char mac[18];
+        char extra;
+
+        int count = sscanf(
+            request + 6,
+            "%15s %17s %c",
+            ip,
+            mac,
+            &extra
+        );
+
+        if (count != 2) {
+            snprintf(response, sizeof(response),
+                     "{\"success\":false,"
+                     "\"error\":\"invalid_request\"}\n");
+        } else {
+            handle_start(
+                ip,
+                mac,
+                response,
+                sizeof(response)
+            );
+        }
+
     } else {
 
         snprintf(response, sizeof(response),
@@ -651,6 +679,7 @@ static void serve_socket_once(int server_fd)
     write_all(client, response, strlen(response));
     close(client);
 }
+
 
 
 int main(void)
