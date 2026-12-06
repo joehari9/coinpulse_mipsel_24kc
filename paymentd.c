@@ -899,16 +899,51 @@ static void serve_socket_once(int server_fd)
     char request[SOCKET_BUFFER];
     char response[SOCKET_BUFFER];
 
-    ssize_t n = read(client, request, sizeof(request) - 1);
+    size_t pos = 0;
+    int complete = 0;
 
-    if (n <= 0) {
-        close(client);
-        return;
+    while (pos < sizeof(request) - 1) {
+        ssize_t n = read(
+            client,
+            request + pos,
+            sizeof(request) - 1 - pos
+        );
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+
+            break;
+        }
+
+        if (n == 0)
+            break;
+
+        for (ssize_t i = 0; i < n; i++) {
+            if (request[pos + i] == '\n') {
+                pos += (size_t)i;
+                complete = 1;
+                goto request_received;
+            }
+
+            if (request[pos + i] == '\r') {
+                pos += (size_t)i;
+                complete = 1;
+                goto request_received;
+            }
+        }
+
+        pos += (size_t)n;
     }
 
-    request[n] = '\0';
+request_received:
 
-    request[strcspn(request, "\r\n")] = '\0';
+    request[pos] = '\0';
+
+    if (!complete && pos == 0) {
+        close(client);
+        return;
+}
 
     if (strcmp(request, "PING") == 0) {
 
