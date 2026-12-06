@@ -1141,8 +1141,35 @@ request_received:
             );
         }
 
-    } else {
+    
+    } else if (strncmp(request, "ACK ", 4) == 0) {
 
+        char ip[16];
+        char mac[18];
+        char extra;
+
+        int count = sscanf(
+            request + 4,
+            "%15s %17s %c",
+            ip,
+            mac,
+            &extra
+        );
+
+        if (count != 2) {
+            snprintf(response, sizeof(response),
+                     "{\"success\":false,"
+                     "\"error\":\"invalid_request\"}\n");
+        } else {
+            handle_ack(
+                ip,
+                mac,
+                response,
+                sizeof(response)
+            );
+        }
+
+    } else {
 
         snprintf(response, sizeof(response),
                  "{\"success\":false,"
