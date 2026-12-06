@@ -538,6 +538,10 @@ int main(void)
         sleep(1);
     }
 
+    close(socket_fd);
+    unlink(SOCKET_FILE);
+
     printf("Paymentd berhenti.\n");
     return 0;
+    
 }
