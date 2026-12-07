@@ -19,9 +19,10 @@ int main(int argc, char *argv[])
                 "  %s STATUS\n"
                 "  %s START IP MAC\n"
                 "  %s COMMIT IP MAC\n"
-                "  %s ACK IP MAC\n",
+                "  %s ACK IP MAC\n"
+                "  %s CANCEL_PENDING\n",
                 argv[0], argv[0], argv[0],
-                argv[0], argv[0]);
+                argv[0], argv[0], argv[0]);
         return 1;
     }
 
@@ -32,6 +33,7 @@ int main(int argc, char *argv[])
 
     if (strcmp(argv[1], "PING") != 0 &&
         strcmp(argv[1], "STATUS") != 0 &&
+        strcmp(argv[1], "CANCEL_PENDING") != 0 &&
         !has_identity) {
         fprintf(stderr, "Perintah tidak dikenal\n");
         return 1;
