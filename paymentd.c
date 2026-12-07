@@ -79,6 +79,11 @@ static void handle_ack(
     size_t response_size
 );
 
+static void handle_cancel_pending(
+    char *response,
+    size_t response_size
+);
+
 static int valid_mac(const char *mac);
 
 static void handle_start(
@@ -1063,6 +1068,7 @@ static int setup_socket(void)
 }
 
 
+
 static int valid_mac(const char *mac)
 {
     if (strlen(mac) != 17)
@@ -1436,6 +1442,13 @@ request_received:
                 sizeof(response)
             );
         }
+
+    } else if (strcmp(request, "CANCEL_PENDING") == 0) {
+
+        handle_cancel_pending(
+            response,
+            sizeof(response)
+        );
 
     } else {
 
@@ -1966,6 +1979,119 @@ static void handle_ack(
     unlock_payment_state(lockfd);
 }
 
+
+static void handle_cancel_pending(
+    char *response,
+    size_t response_size
+)
+{
+    int event_lockfd = open(
+        LOCK_FILE,
+        O_CREAT | O_RDWR,
+        0600
+    );
+
+    if (event_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_lock_failed\"}\n");
+        return;
+    }
+
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
+        close(event_lockfd);
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_lock_failed\"}\n");
+        return;
+    }
+
+    if (flush_event_queue() < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_flush_failed\"}\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    int state_lockfd = lock_payment_state();
+
+    if (state_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_lock_failed\"}\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_read_failed\"}\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (state.committed == 2) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"already_authenticated\"}\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (state.committed != 1) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"no_pending_commit\"}\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    state.active = 0;
+    state.balance = 0;
+    state.started_at = 0;
+    state.expires_at = 0;
+    state.coin_deadline = 0;
+    strcpy(state.owner_ip, "-");
+    strcpy(state.owner_mac, "-");
+    state.committed = 0;
+    state.paid_amount = 0;
+    state.committed_at = 0;
+
+    if (save_state(&state) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_save_failed\"}\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    snprintf(response, response_size,
+             "{\"success\":true,"
+             "\"action\":\"cancelled\","
+             "\"last_event_id\":%llu}\n",
+             state.last_event_id);
+
+    unlock_payment_state(state_lockfd);
+    flock(event_lockfd, LOCK_UN);
+    close(event_lockfd);
+}
 
 int main(void)
 {
