@@ -1492,6 +1492,112 @@ static int flush_event_queue(void)
 
 
 
+static void expire_payment_session(void)
+{
+    int event_lockfd = open(
+        LOCK_FILE,
+        O_CREAT | O_RDWR,
+        0600
+    );
+
+    if (event_lockfd < 0) {
+        fprintf(stderr,
+                "Expiry: gagal membuka event lock.\n");
+        return;
+    }
+
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+
+        fprintf(stderr,
+                "Expiry: gagal mengunci event queue.\n");
+        close(event_lockfd);
+        return;
+    }
+
+    /*
+     * Pastikan semua event koin diproses
+     * sebelum sesi diperiksa.
+     */
+    if (flush_event_queue() < 0) {
+        fprintf(stderr,
+                "Expiry: event flush gagal, sesi dipertahankan.\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    int state_lockfd = lock_payment_state();
+
+    if (state_lockfd < 0) {
+        fprintf(stderr,
+                "Expiry: gagal mengunci payment state.\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    PaymentState state;
+
+    if (load_state(&state) < 0) {
+        fprintf(stderr,
+                "Expiry: gagal membaca payment state.\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    long long now = (long long)time(NULL);
+
+    if (now <= 0) {
+        fprintf(stderr,
+                "Expiry: waktu sistem tidak valid.\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (state.active == 1 &&
+        state.committed == 0 &&
+        state.coin_deadline > 0 &&
+        now >= state.coin_deadline) {
+
+        state.active = 0;
+        state.balance = 0;
+        state.started_at = 0;
+        state.expires_at = 0;
+        state.coin_deadline = 0;
+
+        snprintf(state.owner_ip,
+                 sizeof(state.owner_ip), "-");
+        snprintf(state.owner_mac,
+                 sizeof(state.owner_mac), "-");
+
+        state.committed = 0;
+        state.paid_amount = 0;
+        state.committed_at = 0;
+
+        /*
+         * last_event_id sengaja dipertahankan.
+         */
+        if (save_state(&state) < 0) {
+            fprintf(stderr,
+                    "Expiry: gagal menyimpan state.\n");
+        } else {
+            printf("Expiry: sesi kedaluwarsa dilepas; "
+                   "last_event_id=%llu dipertahankan.\n",
+                   state.last_event_id);
+            fflush(stdout);
+        }
+    }
+
+    unlock_payment_state(state_lockfd);
+    flock(event_lockfd, LOCK_UN);
+    close(event_lockfd);
+}
 static void handle_commit(
     const char *ip,
     const char *mac,
@@ -1873,6 +1979,8 @@ int main(void)
 
     
     while (running) {
+        expire_payment_session();
+
         serve_socket_once(socket_fd);
 
         if (access(PENDING_FILE, F_OK) == 0) {
