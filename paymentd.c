@@ -474,27 +474,34 @@ if (s->committed == 0) {
         return -1;  
 }  
 
-if (s->committed == 1 || s->committed == 2) {  
-    if (s->active != 0 ||  
-        s->balance != 0 ||  
-        s->paid_amount <= 0 ||  
-        s->paid_amount % 500 != 0 ||  
-        s->committed_at <= 0)  
-        return -1;  
+if (s->committed == 1 || s->committed == 2) {
+    if (s->active != 0 ||
+        s->balance != 0 ||
+        s->paid_amount <= 0 ||
+        s->paid_amount % 500 != 0)
+        return -1;
 
-    long long units = s->paid_amount / 500;  
+    long long units = s->paid_amount / 500;
+    if (units > LLONG_MAX / 1800)
+        return -1;
 
-    if (units > LLONG_MAX / 1800)  
-        return -1;  
+    long long duration = units * 1800;
+    if (s->committed_at > LLONG_MAX - duration)
+        return -1;
 
-    long long duration = units * 1800;  
-
-    if (s->committed_at > LLONG_MAX - duration)  
-        return -1;  
-
-    if (s->expires_at != s->committed_at + duration)  
-        return -1;  
-}  
+    if (s->committed == 1) {
+        int new_pending = (s->committed_at == 0 &&
+                           s->expires_at == 0);
+        int legacy_pending = (s->committed_at > 0 &&
+            s->expires_at == s->committed_at + duration);
+        if (!new_pending && !legacy_pending)
+            return -1;
+    } else {
+        if (s->committed_at <= 0 ||
+            s->expires_at != s->committed_at + duration)
+            return -1;
+    }
+}
 
 /* Validasi identitas pemilik sesi. */  
 if (strcmp(s->owner_ip, "-") != 0) {  
@@ -1594,6 +1601,37 @@ static void expire_payment_session(void)
         }
     }
 
+    if (state.committed == 2 &&
+        state.active == 0 &&
+        state.expires_at > 0 &&
+        now >= state.expires_at) {
+
+        state.active = 0;
+        state.balance = 0;
+        state.started_at = 0;
+        state.expires_at = 0;
+        state.coin_deadline = 0;
+
+        snprintf(state.owner_ip,
+                 sizeof(state.owner_ip), "-");
+        snprintf(state.owner_mac,
+                 sizeof(state.owner_mac), "-");
+
+        state.committed = 0;
+        state.paid_amount = 0;
+        state.committed_at = 0;
+
+        if (save_state(&state) < 0) {
+            fprintf(stderr,
+                    "Expiry: gagal menyimpan state internet.\n");
+        } else {
+            printf("Expiry: masa internet habis; sesi dilepas; "
+                   "last_event_id=%llu dipertahankan.\n",
+                   state.last_event_id);
+            fflush(stdout);
+        }
+    }
+
     unlock_payment_state(state_lockfd);
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
@@ -1691,53 +1729,43 @@ static void handle_commit(
      * Kembalikan hasil tersimpan agar idempotent.
      */
     if (state.committed == 1 || state.committed == 2) {
-
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
-
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"session_owner_mismatch\"}\n");
-
+                     "{\"success\":false,\"error\":\"session_owner_mismatch\"}\n");
         } else {
             long long units = state.paid_amount / 500;
-
-            if (state.paid_amount <= 0 ||
-                state.paid_amount % 500 != 0 ||
-                units > LLONG_MAX / 1800 ||
-                state.committed_at <= 0 ||
-                state.expires_at <= state.committed_at) {
-
-                snprintf(response, response_size,
-                         "{\"success\":false,"
-                         "\"error\":\"committed_state_invalid\"}\n");
-
-                unlock_payment_state(state_lockfd);
-                flock(event_lockfd, LOCK_UN);
-                close(event_lockfd);
-                return;
+            int valid = state.paid_amount > 0 &&
+                state.paid_amount % 500 == 0 &&
+                units <= LLONG_MAX / 1800;
+            if (valid) {
+                long long duration = units * 1800;
+                if (state.committed == 1)
+                    valid = (state.committed_at == 0 && state.expires_at == 0) ||
+                        (state.committed_at > 0 &&
+                         state.committed_at <= LLONG_MAX - duration &&
+                         state.expires_at == state.committed_at + duration);
+                else
+                    valid = state.committed_at > 0 &&
+                        state.committed_at <= LLONG_MAX - duration &&
+                        state.expires_at == state.committed_at + duration;
             }
-
-            long long duration_minutes = units * 30;
-
-            snprintf(response, response_size,
-                     "{\"success\":true,"
-                     "\"action\":\"already_committed\","
-                     "\"committed\":%d,"
-                     "\"paid_amount\":%lld,"
-                     "\"duration_minutes\":%lld,"
-                     "\"expires_at\":%lld}\n",
-                     state.committed,
-                     state.paid_amount,
-                     duration_minutes,
-                     state.expires_at);
+            if (!valid) {
+                snprintf(response, response_size,
+                         "{\"success\":false,\"error\":\"committed_state_invalid\"}\n");
+            } else {
+                long long duration_minutes = units * 30;
+                snprintf(response, response_size,
+                         "{\"success\":true,\"action\":\"already_committed\",\"committed\":%d,\"paid_amount\":%lld,\"duration_minutes\":%lld,\"expires_at\":%lld}\n",
+                         state.committed, state.paid_amount,
+                         duration_minutes, state.expires_at);
+            }
         }
-
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
-}
+    }
 
     if (!state.active) {
         snprintf(response, response_size,
@@ -1789,26 +1817,11 @@ static void handle_commit(
         return;
     }
 
-    long long duration_seconds = units * 1800;
     long long duration_minutes = units * 30;
-    long long now = (long long)time(NULL);
-
-    if (now <= 0 ||
-        now > LLONG_MAX - duration_seconds) {
-
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"clock_error\"}\n");
-
-        unlock_payment_state(state_lockfd);
-        flock(event_lockfd, LOCK_UN);
-        close(event_lockfd);
-        return;
-    }
 
     state.paid_amount = state.balance;
-    state.committed_at = now;
-    state.expires_at = now + duration_seconds;
+    state.committed_at = 0;
+    state.expires_at = 0;
 
     state.balance = 0;
     state.active = 0;
@@ -1913,6 +1926,27 @@ static void handle_ack(
         return;
     }
 
+    long long units = state.paid_amount / 500;
+    if (state.paid_amount <= 0 ||
+        state.paid_amount % 500 != 0 ||
+        units > LLONG_MAX / 1800) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"invalid_duration\"}\n");
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    long long duration = units * 1800;
+    long long now = (long long)time(NULL);
+    if (now <= 0 || now > LLONG_MAX - duration) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"clock_error\"}\n");
+        unlock_payment_state(lockfd);
+        return;
+    }
+
+    state.committed_at = now;
+    state.expires_at = now + duration;
     state.committed = 2;
 
     if (save_state(&state) < 0) {
