@@ -20,7 +20,7 @@ int main(int argc, char *argv[])
                 "  %s START IP MAC\n"
                 "  %s COMMIT IP MAC\n"
                 "  %s ACK IP MAC\n"
-                "  %s CANCEL_PENDING\n",
+                "  %s CANCEL IP MAC\n",
                 argv[0], argv[0], argv[0],
                 argv[0], argv[0], argv[0]);
         return 1;
@@ -29,11 +29,11 @@ int main(int argc, char *argv[])
     int has_identity =
         strcmp(argv[1], "START") == 0 ||
         strcmp(argv[1], "COMMIT") == 0 ||
-        strcmp(argv[1], "ACK") == 0;
+        strcmp(argv[1], "ACK") == 0 ||
+        strcmp(argv[1], "CANCEL") == 0;
 
     if (strcmp(argv[1], "PING") != 0 &&
         strcmp(argv[1], "STATUS") != 0 &&
-        strcmp(argv[1], "CANCEL_PENDING") != 0 &&
         !has_identity) {
         fprintf(stderr, "Perintah tidak dikenal\n");
         return 1;
