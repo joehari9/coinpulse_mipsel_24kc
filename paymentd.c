@@ -2040,17 +2040,6 @@ static void handle_cancel(
         return;
     }
 
-    if (strcmp(state.owner_ip, ip) != 0 ||
-        strcasecmp(state.owner_mac, mac) != 0) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"session_owner_mismatch\"}\n");
-        unlock_payment_state(state_lockfd);
-        flock(event_lockfd, LOCK_UN);
-        close(event_lockfd);
-        return;
-    }
-
     if (state.committed != 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
@@ -2065,6 +2054,17 @@ static void handle_cancel(
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"no_active_session\"}\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (strcmp(state.owner_ip, ip) != 0 ||
+        strcasecmp(state.owner_mac, mac) != 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"session_owner_mismatch\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
