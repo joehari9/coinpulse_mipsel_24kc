@@ -62,7 +62,7 @@ jobs:
             -o socket-test socket-test.c
 
           "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
-            -o tx_low tx_low
+            -o tx_low tx_low.c
 
           file koin paymentd socket-test
           ls -lh koin paymentd socket-test
@@ -75,5 +75,5 @@ jobs:
             koin
             paymentd
             socket-test
-            tx_low
+            txlow
 
