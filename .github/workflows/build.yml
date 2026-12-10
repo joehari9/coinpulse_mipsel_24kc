@@ -75,5 +75,5 @@ jobs:
             koin
             paymentd
             socket-test
-            txlow
+            tx_low
 
