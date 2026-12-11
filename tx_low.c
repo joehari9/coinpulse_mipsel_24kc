@@ -23,11 +23,14 @@
 #define MAX_PORT 128
 
 static volatile sig_atomic_t stop_requested = 0;
+static volatile sig_atomic_t restart_requested = 0;
 
 static void handle_signal(int sig)
 {
-    (void)sig;
-    stop_requested = 1;
+    if (sig == SIGINT || sig == SIGTERM)
+        stop_requested = 1;
+    else if (sig == SIGUSR1)
+        restart_requested = 1;
 }
 
 static int install_signal_handlers(void)
@@ -42,6 +45,9 @@ static int install_signal_handlers(void)
         return -1;
 
     if (sigaction(SIGTERM, &sa, NULL) < 0)
+        return -1;
+
+    if (sigaction(SIGUSR1, &sa, NULL) < 0)
         return -1;
 
     return 0;
@@ -180,12 +186,6 @@ static int read_pid(void)
     return (int)pid;
 }
 
-/*
- * Return:
- *   0  = PID file berhasil dibuat
- *  -1  = gagal / PID file tidak aman untuk dibersihkan
- *  -2  = proses lain masih tercatat atau PID sedang digunakan
- */
 static int create_pid_file(void)
 {
     int fd;
@@ -218,30 +218,38 @@ static int create_pid_file(void)
 
             if (old_pid <= 1) {
                 fprintf(stderr,
-                        "PID file ada tetapi isinya tidak valid. "
-                        "Periksa %s\n", PID_FILE);
+                        "PID file tidak valid. Periksa %s\n",
+                        PID_FILE);
                 return -1;
             }
 
             if (process_is_tx_low((pid_t)old_pid)) {
-                fprintf(stderr,
-                        "TX_LOW sudah berjalan dengan PID %d.\n",
-                        old_pid);
-                return -2;
-            }
+                if (kill((pid_t)old_pid, SIGUSR1) == 0) {
+                    fprintf(stderr,
+                            "TX_LOW sudah aktif. Gunakan --restart "
+                            "untuk mengulang timer.\n");
+                    return -2;
+                }
 
-            if (kill((pid_t)old_pid, 0) == 0 || errno == EPERM) {
-                fprintf(stderr,
-                        "PID %d masih digunakan proses lain. "
-                        "PID file tidak dihapus.\n", old_pid);
-                return -2;
+                if (errno != ESRCH) {
+                    perror("Gagal memeriksa proses TX_LOW");
+                    return -1;
+                }
             }
+            else {
+                if (kill((pid_t)old_pid, 0) == 0 || errno == EPERM) {
+                    fprintf(stderr,
+                            "PID %d digunakan proses lain. "
+                            "PID file tidak dihapus.\n", old_pid);
+                    return -1;
+                }
 
-            if (errno != ESRCH) {
-                fprintf(stderr,
-                        "Tidak dapat memastikan status PID %d. "
-                        "PID file tidak dihapus.\n", old_pid);
-                return -1;
+                if (errno != ESRCH) {
+                    fprintf(stderr,
+                            "Tidak dapat memastikan status PID %d.\n",
+                            old_pid);
+                    return -1;
+                }
             }
 
             if (unlink(PID_FILE) < 0 && errno != ENOENT) {
@@ -262,6 +270,31 @@ static void remove_pid_file(void)
         unlink(PID_FILE);
 }
 
+static int restart_tx_low(void)
+{
+    int pid = read_pid();
+
+    if (pid < 0) {
+        fprintf(stderr, "TX_LOW belum aktif. Tidak ada timer untuk diulang.\n");
+        return 1;
+    }
+
+    if (!process_is_tx_low((pid_t)pid)) {
+        fprintf(stderr,
+                "PID tidak cocok dengan proses tx_low. "
+                "Tidak mengirim sinyal.\n");
+        return 1;
+    }
+
+    if (kill((pid_t)pid, SIGUSR1) < 0) {
+        perror("Gagal mengirim permintaan restart");
+        return 1;
+    }
+
+    printf("Permintaan restart timer TX_LOW dikirim.\n");
+    return 0;
+}
+
 static int stop_tx_low(void)
 {
     int pid;
@@ -270,9 +303,8 @@ static int stop_tx_low(void)
     pid = read_pid();
 
     if (pid < 0) {
-        fprintf(stderr,
-                "Tidak ada PID TX_LOW yang valid. "
-                "Periksa %s jika file masih ada.\n", PID_FILE);
+        fprintf(stderr, "Tidak ada PID TX_LOW yang valid. Periksa %s\n",
+                PID_FILE);
         return 1;
     }
 
@@ -329,12 +361,15 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    if (argc == 2 && strcmp(argv[1], "--restart") == 0)
+        return restart_tx_low();
+
     if (argc == 2 && strcmp(argv[1], "--stop") == 0)
         return stop_tx_low();
 
     if (argc != 1) {
         fprintf(stderr,
-                "Penggunaan: %s [--check | --stop]\n",
+                "Penggunaan: %s [--check | --restart | --stop]\n",
                 argv[0]);
         return 1;
     }
@@ -351,11 +386,12 @@ int main(int argc, char *argv[])
 
     pid_result = create_pid_file();
 
+    if (pid_result == -2)
+        return 1;
+
     if (pid_result < 0) {
-        if (pid_result == -1)
-            fprintf(stderr,
-                    "Gagal membuat PID file. Periksa %s\n",
-                    PID_FILE);
+        fprintf(stderr, "Gagal membuat PID file. Periksa %s\n",
+                PID_FILE);
         return 1;
     }
 
@@ -367,10 +403,6 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    /*
-     * Cegah sinyal berhenti datang di antara pemeriksaan
-     * stop_requested dan aktivasi TX BREAK.
-     */
     sigemptyset(&block_set);
     sigaddset(&block_set, SIGINT);
     sigaddset(&block_set, SIGTERM);
@@ -409,13 +441,32 @@ int main(int argc, char *argv[])
 
     remaining = duration;
 
-    while (remaining > 0 && !stop_requested)
+    while (remaining > 0 && !stop_requested) {
+        if (restart_requested) {
+            restart_requested = 0;
+            remaining = duration;
+        }
+
+        if (stop_requested)
+            break;
+
         remaining = sleep(remaining);
+
+        if (restart_requested) {
+            restart_requested = 0;
+            remaining = duration;
+
+            printf("Timer TX_LOW dimulai ulang: %d detik.\n",
+                   duration);
+            fflush(stdout);
+        }
+    }
 
     if (clear_tx_break(fd) < 0) {
         perror("Gagal mengembalikan TX ke kondisi normal");
         exit_status = 1;
-    } else {
+    }
+    else {
         printf("TXD kembali ke kondisi idle.\n");
         fflush(stdout);
     }
