@@ -17,6 +17,7 @@
 #endif
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
+#define PID_FILE "/var/run/tx_low.pid"
 #define MAX_DURATION 86400
 #define MAX_LINE 256
 #define MAX_PORT 128
@@ -138,6 +139,119 @@ static int clear_tx_break(int fd)
     return ioctl(fd, TIOCCBRK);
 }
 
+static int process_is_tx_low(pid_t pid)
+{
+    char path[64];
+    char target[256];
+    char *name;
+    ssize_t len;
+
+    snprintf(path, sizeof(path), "/proc/%ld/exe", (long)pid);
+
+    len = readlink(path, target, sizeof(target) - 1);
+    if (len < 0)
+        return 0;
+
+    target[len] = '\0';
+
+    name = strrchr(target, '/');
+    name = name ? name + 1 : target;
+
+    return strcmp(name, "tx_low") == 0;
+}
+
+static int read_pid(void)
+{
+    FILE *fp;
+    long pid;
+    char extra;
+
+    fp = fopen(PID_FILE, "r");
+    if (!fp)
+        return -1;
+
+    if (fscanf(fp, "%ld %c", &pid, &extra) != 1 ||
+        pid <= 1 || pid > 2147483647L) {
+        fclose(fp);
+        return -1;
+    }
+
+    fclose(fp);
+    return (int)pid;
+}
+
+static int create_pid_file(void)
+{
+    int fd;
+    char buffer[32];
+    int len;
+
+    fd = open(PID_FILE, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+    if (fd < 0)
+        return -1;
+
+    len = snprintf(buffer, sizeof(buffer), "%ld\n", (long)getpid());
+
+    if (write(fd, buffer, len) != len) {
+        close(fd);
+        unlink(PID_FILE);
+        return -1;
+    }
+
+    close(fd);
+    return 0;
+}
+
+static void remove_pid_file(void)
+{
+    int pid = read_pid();
+
+    if (pid == (int)getpid())
+        unlink(PID_FILE);
+}
+
+static int stop_tx_low(void)
+{
+    int pid;
+    int i;
+
+    pid = read_pid();
+
+    if (pid < 0) {
+        fprintf(stderr, "Tidak ada proses TX_LOW yang tercatat.\n");
+        return 1;
+    }
+
+    if (!process_is_tx_low((pid_t)pid)) {
+        fprintf(stderr,
+                "PID tidak cocok dengan proses tx_low. "
+                "Tidak mengirim sinyal.\n");
+        return 1;
+    }
+
+    if (kill((pid_t)pid, SIGTERM) < 0) {
+        perror("Gagal mengirim SIGTERM");
+        return 1;
+    }
+
+    printf("Perintah penghentian TX_LOW dikirim.\n");
+
+    for (i = 0; i < 5; i++) {
+        sleep(1);
+
+        if (access(PID_FILE, F_OK) < 0) {
+            printf("TXD kembali ke kondisi idle.\n");
+            return 0;
+        }
+    }
+
+    fprintf(stderr,
+            "TX_LOW belum mengonfirmasi penghentian dalam 5 detik.\n");
+
+    return 1;
+}
+
 int main(int argc, char *argv[])
 {
     char device[MAX_PORT];
@@ -148,9 +262,7 @@ int main(int argc, char *argv[])
 
     if (argc == 2 && strcmp(argv[1], "--check") == 0) {
         if (read_config(device, sizeof(device), &duration) < 0) {
-            fprintf(stderr,
-                    "Gagal membaca PORT atau TX_LOW_DURATION dari %s\n",
-                    CONFIG_FILE);
+            fprintf(stderr, "Konfigurasi tidak valid.\n");
             return 1;
         }
 
@@ -160,15 +272,18 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    if (argc == 2 && strcmp(argv[1], "--stop") == 0)
+        return stop_tx_low();
+
     if (argc != 1) {
-        fprintf(stderr, "Penggunaan: %s [--check]\n", argv[0]);
+        fprintf(stderr,
+                "Penggunaan: %s [--check | --stop]\n",
+                argv[0]);
         return 1;
     }
 
     if (read_config(device, sizeof(device), &duration) < 0) {
-        fprintf(stderr,
-                "Gagal membaca PORT atau TX_LOW_DURATION dari %s\n",
-                CONFIG_FILE);
+        fprintf(stderr, "Gagal membaca konfigurasi CoinPulse.\n");
         return 1;
     }
 
@@ -177,16 +292,33 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    if (create_pid_file() < 0) {
+        int old_pid = read_pid();
+
+        if (old_pid > 1 && process_is_tx_low((pid_t)old_pid)) {
+            fprintf(stderr, "TX_LOW sudah berjalan dengan PID %d.\n",
+                    old_pid);
+            return 1;
+        }
+
+        fprintf(stderr,
+                "File PID sudah ada atau gagal dibuat. "
+                "Periksa %s\n", PID_FILE);
+        return 1;
+    }
+
     fd = open(device, O_RDWR | O_NOCTTY | O_NONBLOCK);
 
     if (fd < 0) {
         perror("Gagal membuka port serial");
+        remove_pid_file();
         return 1;
     }
 
     if (set_tx_break(fd) < 0) {
         perror("Gagal mengaktifkan TX BREAK");
         close(fd);
+        remove_pid_file();
         return 1;
     }
 
@@ -210,6 +342,8 @@ int main(int argc, char *argv[])
         perror("Gagal menutup port serial");
         exit_status = 1;
     }
+
+    remove_pid_file();
 
     return exit_status;
 }
