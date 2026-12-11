@@ -1,10 +1,10 @@
-
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -180,27 +180,78 @@ static int read_pid(void)
     return (int)pid;
 }
 
+/*
+ * Return:
+ *   0  = PID file berhasil dibuat
+ *  -1  = gagal / PID file tidak aman untuk dibersihkan
+ *  -2  = proses lain masih tercatat atau PID sedang digunakan
+ */
 static int create_pid_file(void)
 {
     int fd;
     char buffer[32];
     int len;
+    int attempt;
 
-    fd = open(PID_FILE, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    for (attempt = 0; attempt < 2; attempt++) {
+        fd = open(PID_FILE, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
-    if (fd < 0)
-        return -1;
+        if (fd >= 0) {
+            len = snprintf(buffer, sizeof(buffer), "%ld\n",
+                           (long)getpid());
 
-    len = snprintf(buffer, sizeof(buffer), "%ld\n", (long)getpid());
+            if (write(fd, buffer, len) != len) {
+                close(fd);
+                unlink(PID_FILE);
+                return -1;
+            }
 
-    if (write(fd, buffer, len) != len) {
-        close(fd);
-        unlink(PID_FILE);
-        return -1;
+            close(fd);
+            return 0;
+        }
+
+        if (errno != EEXIST)
+            return -1;
+
+        {
+            int old_pid = read_pid();
+
+            if (old_pid <= 1) {
+                fprintf(stderr,
+                        "PID file ada tetapi isinya tidak valid. "
+                        "Periksa %s\n", PID_FILE);
+                return -1;
+            }
+
+            if (process_is_tx_low((pid_t)old_pid)) {
+                fprintf(stderr,
+                        "TX_LOW sudah berjalan dengan PID %d.\n",
+                        old_pid);
+                return -2;
+            }
+
+            if (kill((pid_t)old_pid, 0) == 0 || errno == EPERM) {
+                fprintf(stderr,
+                        "PID %d masih digunakan proses lain. "
+                        "PID file tidak dihapus.\n", old_pid);
+                return -2;
+            }
+
+            if (errno != ESRCH) {
+                fprintf(stderr,
+                        "Tidak dapat memastikan status PID %d. "
+                        "PID file tidak dihapus.\n", old_pid);
+                return -1;
+            }
+
+            if (unlink(PID_FILE) < 0 && errno != ENOENT) {
+                perror("Gagal membersihkan PID file lama");
+                return -1;
+            }
+        }
     }
 
-    close(fd);
-    return 0;
+    return -1;
 }
 
 static void remove_pid_file(void)
@@ -219,7 +270,9 @@ static int stop_tx_low(void)
     pid = read_pid();
 
     if (pid < 0) {
-        fprintf(stderr, "Tidak ada proses TX_LOW yang tercatat.\n");
+        fprintf(stderr,
+                "Tidak ada PID TX_LOW yang valid. "
+                "Periksa %s jika file masih ada.\n", PID_FILE);
         return 1;
     }
 
@@ -236,12 +289,13 @@ static int stop_tx_low(void)
     }
 
     printf("Perintah penghentian TX_LOW dikirim.\n");
+    fflush(stdout);
 
     for (i = 0; i < 5; i++) {
         sleep(1);
 
         if (access(PID_FILE, F_OK) < 0) {
-            printf("TXD kembali ke kondisi idle.\n");
+            printf("Proses TX_LOW sudah berhenti.\n");
             return 0;
         }
     }
@@ -259,6 +313,9 @@ int main(int argc, char *argv[])
     int fd;
     int remaining;
     int exit_status = 0;
+    int pid_result;
+    sigset_t block_set;
+    sigset_t old_set;
 
     if (argc == 2 && strcmp(argv[1], "--check") == 0) {
         if (read_config(device, sizeof(device), &duration) < 0) {
@@ -292,18 +349,13 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    if (create_pid_file() < 0) {
-        int old_pid = read_pid();
+    pid_result = create_pid_file();
 
-        if (old_pid > 1 && process_is_tx_low((pid_t)old_pid)) {
-            fprintf(stderr, "TX_LOW sudah berjalan dengan PID %d.\n",
-                    old_pid);
-            return 1;
-        }
-
-        fprintf(stderr,
-                "File PID sudah ada atau gagal dibuat. "
-                "Periksa %s\n", PID_FILE);
+    if (pid_result < 0) {
+        if (pid_result == -1)
+            fprintf(stderr,
+                    "Gagal membuat PID file. Periksa %s\n",
+                    PID_FILE);
         return 1;
     }
 
@@ -315,11 +367,40 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    if (set_tx_break(fd) < 0) {
-        perror("Gagal mengaktifkan TX BREAK");
+    /*
+     * Cegah sinyal berhenti datang di antara pemeriksaan
+     * stop_requested dan aktivasi TX BREAK.
+     */
+    sigemptyset(&block_set);
+    sigaddset(&block_set, SIGINT);
+    sigaddset(&block_set, SIGTERM);
+
+    if (sigprocmask(SIG_BLOCK, &block_set, &old_set) < 0) {
+        perror("Gagal memblokir sinyal sementara");
         close(fd);
         remove_pid_file();
         return 1;
+    }
+
+    if (stop_requested) {
+        sigprocmask(SIG_SETMASK, &old_set, NULL);
+        close(fd);
+        remove_pid_file();
+        return 0;
+    }
+
+    if (set_tx_break(fd) < 0) {
+        perror("Gagal mengaktifkan TX BREAK");
+        sigprocmask(SIG_SETMASK, &old_set, NULL);
+        close(fd);
+        remove_pid_file();
+        return 1;
+    }
+
+    if (sigprocmask(SIG_SETMASK, &old_set, NULL) < 0) {
+        perror("Gagal memulihkan signal mask");
+        exit_status = 1;
+        stop_requested = 1;
     }
 
     printf("TXD LOW pada %s selama %d detik.\n",
@@ -336,6 +417,7 @@ int main(int argc, char *argv[])
         exit_status = 1;
     } else {
         printf("TXD kembali ke kondisi idle.\n");
+        fflush(stdout);
     }
 
     if (close(fd) < 0) {
