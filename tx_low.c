@@ -146,8 +146,22 @@ int main(int argc, char *argv[])
     int remaining;
     int exit_status = 0;
 
+    if (argc == 2 && strcmp(argv[1], "--check") == 0) {
+        if (read_config(device, sizeof(device), &duration) < 0) {
+            fprintf(stderr,
+                    "Gagal membaca PORT atau TX_LOW_DURATION dari %s\n",
+                    CONFIG_FILE);
+            return 1;
+        }
+
+        printf("PORT=%s\n", device);
+        printf("TX_LOW_DURATION=%d\n", duration);
+        printf("Konfigurasi valid.\n");
+        return 0;
+    }
+
     if (argc != 1) {
-        fprintf(stderr, "Penggunaan: %s\n", argv[0]);
+        fprintf(stderr, "Penggunaan: %s [--check]\n", argv[0]);
         return 1;
     }
 
@@ -163,10 +177,6 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    /*
-     * Jangan mengubah termios.
-     * RX CoinPulse menggunakan port serial yang sama.
-     */
     fd = open(device, O_RDWR | O_NOCTTY | O_NONBLOCK);
 
     if (fd < 0) {
