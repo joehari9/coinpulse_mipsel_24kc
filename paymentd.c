@@ -26,6 +26,11 @@
 #define STATE_LOCK_FILE "/tmp/payment-state.lock"
 
 #define BUFFER_SIZE 512
+#define CONFIG_FILE "/etc/coinpulse/koin.conf"
+#define MAX_DURATION 86400
+#define TX_LOW_START   "/root/tx_low >/dev/null 2>&1 &"
+#define TX_LOW_RESTART "/root/tx_low --restart >/dev/null 2>&1"
+#define TX_LOW_STOP    "/root/tx_low --stop >/dev/null 2>&1"
 
 typedef struct {
     int active;
@@ -43,6 +48,7 @@ typedef struct {
 } PaymentState;
 
 /* Function prototypes */
+
 
 static int write_all(int fd, const char *data, size_t len);
 
@@ -99,11 +105,150 @@ static void serve_socket_once(int server_fd);
 static int setup_socket(void);
 
 static volatile sig_atomic_t running = 1;
+static int coin_window_duration = 0;
+
+static int read_coin_window_duration(void)
+{
+    FILE *fp;
+    char line[256];
+    int found = 0;
+
+    fp = fopen(CONFIG_FILE, "r");
+    if (!fp)
+        return -1;
+
+    while (fgets(line, sizeof(line), fp)) {
+        char *key = line;
+        char *value;
+        char *end;
+        long number;
+        size_t len;
+
+        while (*key == ' ' || *key == '\t')
+            key++;
+
+        if (*key == '#' || *key == '\n' || *key == '\0')
+            continue;
+
+        value = strchr(key, '=');
+        if (!value)
+            continue;
+
+        *value++ = '\0';
+
+        end = key + strlen(key);
+        while (end > key && (end[-1] == ' ' || end[-1] == '\t'))
+            *--end = '\0';
+
+        if (strcmp(key, "TX_LOW_DURATION") != 0)
+            continue;
+
+        while (*value == ' ' || *value == '\t')
+            value++;
+
+        len = strcspn(value, "\r\n#");
+        value[len] = '\0';
+
+        while (len > 0 && (value[len - 1] == ' ' || value[len - 1] == '\t'))
+            value[--len] = '\0';
+
+        errno = 0;
+        number = strtol(value, &end, 10);
+
+        if (errno != 0 || end == value || *end != '\0' ||
+            number <= 0 || number > MAX_DURATION) {
+            fclose(fp);
+            return -1;
+        }
+
+        coin_window_duration = (int)number;
+        found = 1;
+        break;
+    }
+
+    if (ferror(fp)) {
+        fclose(fp);
+        return -1;
+    }
+
+    fclose(fp);
+    return found ? 0 : -1;
+}
 
 static void handle_signal(int sig)
 {
     (void)sig;
     running = 0;
+}
+
+static int tx_low_control(const char *command)
+{
+    int result = system(command);
+
+    if (result == -1) {
+        perror("TX_LOW: gagal menjalankan perintah");
+        return -1;
+    }
+
+    if (result != 0) {
+        fprintf(stderr,
+                "TX_LOW: perintah gagal, status=%d\n",
+                result);
+        return -1;
+    }
+
+    return 0;
+}
+static int tx_low_wait_ready(void)
+{
+    int attempt;
+
+    for (attempt = 0; attempt < 20; attempt++) {
+        int result = system("/root/tx_low --status >/dev/null 2>&1");
+
+        if (result == 0)
+            return 0;
+
+        usleep(100000);
+    }
+
+    fprintf(stderr, "TX_LOW: READY tidak tercapai dalam 2 detik.\n");
+    return -1;
+}
+
+static int tx_low_restart_or_recover(void)
+{
+    if (tx_low_control(TX_LOW_RESTART) == 0) {
+        if (tx_low_wait_ready() == 0)
+            return 0;
+
+        fprintf(stderr,
+                "TX_LOW: RESTART belum mencapai READY. Pemulihan dimulai.\n");
+    } else {
+        fprintf(stderr,
+                "TX_LOW: RESTART gagal. Pemulihan dimulai.\n");
+    }
+
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        fprintf(stderr,
+                "TX_LOW: STOP gagal. START ulang dibatalkan.\n");
+        return -1;
+    }
+
+    if (tx_low_control(TX_LOW_START) < 0) {
+        fprintf(stderr,
+                "TX_LOW: START ulang gagal.\n");
+        return -1;
+    }
+
+    if (tx_low_wait_ready() < 0) {
+        fprintf(stderr,
+                "TX_LOW: READY gagal setelah pemulihan.\n");
+        tx_low_control(TX_LOW_STOP);
+        return -1;
+    }
+
+    return 0;
 }
 
 static int write_all(int fd, const char *data, size_t len)
@@ -765,7 +910,6 @@ static void unlock_payment_state(int fd)
 }
 
 
-
 static int process_pending(void)
 {
     FILE *fp = fopen(PENDING_FILE, "r+");
@@ -797,6 +941,7 @@ static int process_pending(void)
     int pulses;
 
     int result = 0;
+    int restart_needed = 0;
 
     while (1) {
         long line_start = ftell(fp);
@@ -932,11 +1077,11 @@ static int process_pending(void)
             timestamp <= now &&
             nominal > 0 &&
             state.balance <= LLONG_MAX - nominal &&
-            timestamp <= LLONG_MAX - 60) {
+            timestamp <= LLONG_MAX - coin_window_duration) {
 
             state.balance += nominal;
 
-            long long new_deadline = timestamp + 60;
+            long long new_deadline = timestamp + coin_window_duration;
 
             if (new_deadline > state.coin_deadline)
                 state.coin_deadline = new_deadline;
@@ -954,6 +1099,10 @@ static int process_pending(void)
             fprintf(stderr, "Gagal menyimpan state!\n");
             result = -1;
             break;
+        }
+
+        if (credited) {
+            restart_needed = 1;
         }
 
         if (credited) {
@@ -995,6 +1144,17 @@ static int process_pending(void)
 
     unlock_payment_state(lockfd);
 
+    if (restart_needed) {
+        if (tx_low_restart_or_recover() < 0) { result = -1; }
+
+        if (tx_low_wait_ready() < 0) {
+            fprintf(stderr,
+                    "Event: TX_LOW tidak mencapai READY setelah kredit koin.\n");
+
+            tx_low_control(TX_LOW_STOP);
+            result = -1;
+        }
+    }
     return result;
 }
 
@@ -1196,7 +1356,7 @@ static void handle_start(
                  sizeof(state.owner_mac), "%s", mac);
     }
 
-    if (now > LLONG_MAX - 60) {
+    if (now > LLONG_MAX - coin_window_duration) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"clock_overflow\"}\n");
@@ -1205,7 +1365,7 @@ static void handle_start(
         return;
     }
 
-    state.coin_deadline = now + 60;
+    state.coin_deadline = now + coin_window_duration;
 
     if (save_state(&state) < 0) {
         snprintf(response, response_size,
@@ -1213,6 +1373,34 @@ static void handle_start(
                  "\"error\":\"state_save_failed\"}\n");
 
         unlock_payment_state(lockfd);
+        return;
+    }
+
+    unlock_payment_state(lockfd);
+
+    if (resumed) {
+        if (tx_low_restart_or_recover() < 0) {
+            tx_low_control(TX_LOW_STOP);
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"tx_low_not_ready\"}\n");
+            return;
+        }
+    } else {
+        if (tx_low_control(TX_LOW_START) < 0) {
+            tx_low_control(TX_LOW_STOP);
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"tx_low_not_ready\"}\n");
+            return;
+        }
+    }
+
+    if (tx_low_wait_ready() < 0) {
+        tx_low_control(TX_LOW_STOP);
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"tx_low_not_ready\"}\n");
         return;
     }
 
@@ -1227,7 +1415,6 @@ static void handle_start(
              state.balance,
              state.coin_deadline);
 
-    unlock_payment_state(lockfd);
 }
 
 
@@ -1526,7 +1713,7 @@ static int flush_event_queue(void)
 
 
 
-static void expire_payment_session(void)
+static int expire_payment_session(void)
 {
     int event_lockfd = open(
         LOCK_FILE,
@@ -1537,7 +1724,7 @@ static void expire_payment_session(void)
     if (event_lockfd < 0) {
         fprintf(stderr,
                 "Expiry: gagal membuka event lock.\n");
-        return;
+        return -1;
     }
 
     while (flock(event_lockfd, LOCK_EX) < 0) {
@@ -1547,7 +1734,7 @@ static void expire_payment_session(void)
         fprintf(stderr,
                 "Expiry: gagal mengunci event queue.\n");
         close(event_lockfd);
-        return;
+        return -1;
     }
 
     /*
@@ -1559,7 +1746,7 @@ static void expire_payment_session(void)
                 "Expiry: event flush gagal, sesi dipertahankan.\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
-        return;
+        return -1;
     }
 
     int state_lockfd = lock_payment_state();
@@ -1569,7 +1756,7 @@ static void expire_payment_session(void)
                 "Expiry: gagal mengunci payment state.\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
-        return;
+        return -1;
     }
 
     PaymentState state;
@@ -1580,10 +1767,12 @@ static void expire_payment_session(void)
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
-        return;
+        return -1;
     }
 
     long long now = (long long)time(NULL);
+    int expired = 0;
+    int result = 0;
 
     if (now <= 0) {
         fprintf(stderr,
@@ -1591,7 +1780,7 @@ static void expire_payment_session(void)
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
-        return;
+        return -1;
     }
 
     if (state.active == 1 &&
@@ -1620,18 +1809,108 @@ static void expire_payment_session(void)
         if (save_state(&state) < 0) {
             fprintf(stderr,
                     "Expiry: gagal menyimpan state.\n");
+            result = -1;
         } else {
             printf("Expiry: sesi kedaluwarsa dilepas; "
                    "last_event_id=%llu dipertahankan.\n",
                    state.last_event_id);
             fflush(stdout);
+            expired = 1;
         }
     }
 
     unlock_payment_state(state_lockfd);
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
+
+    if (expired && tx_low_control(TX_LOW_STOP) < 0) {
+        result = -1;
+    }
+
+    return result;
 }
+
+static int recover_tx_low(void)
+{
+    PaymentState state;
+    long long now;
+    long long remaining;
+    int lockfd;
+    char command[128];
+
+    /* Pastikan worker lama berhenti terlebih dahulu. */
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        fprintf(stderr, "Recovery: TX_LOW gagal dihentikan.\n");
+        return -1;
+    }
+
+    /* Proses antrean dan expiry sebelum membaca state. */
+    if (expire_payment_session() < 0) {
+        fprintf(stderr,
+                "Recovery: pemeriksaan expiry gagal; TX_LOW tetap berhenti.\n");
+        return -1;
+    }
+    /* flush_event_queue dapat menghidupkan TX_LOW kembali. */
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        fprintf(stderr,
+                "Recovery: TX_LOW gagal dihentikan setelah flush.\n");
+        return -1;
+    }
+
+
+    lockfd = lock_payment_state();
+    if (lockfd < 0) {
+        fprintf(stderr, "Recovery: gagal mengunci payment state.\n");
+        return -1;
+    }
+
+    if (load_state(&state) < 0) {
+        fprintf(stderr, "Recovery: gagal membaca payment state.\n");
+        unlock_payment_state(lockfd);
+        return -1;
+    }
+
+    unlock_payment_state(lockfd);
+
+    if (state.active != 1 || state.committed != 0) {
+        printf("Recovery: tidak ada sesi koin aktif; TX_LOW tetap berhenti.\n");
+        return 0;
+    }
+
+    now = (long long)time(NULL);
+    if (now <= 0 || state.coin_deadline <= now) {
+            fprintf(stderr,
+            "Recovery: deadline tidak valid atau sudah lewat.\n");
+            return -1;
+    }
+
+    remaining = state.coin_deadline - now;
+
+    if (remaining > MAX_DURATION) {
+        fprintf(stderr, "Recovery: sisa deadline melebihi batas; TX_LOW tetap berhenti.\n");
+        return -1;
+    }
+
+    snprintf(command, sizeof(command),
+             "/root/tx_low --start-for %d >/dev/null 2>&1 &",
+             (int)remaining);
+    if (tx_low_control(command) < 0) {
+        fprintf(stderr, "Recovery: gagal menjalankan TX_LOW.\n");
+        return -1;
+    }
+    if (tx_low_wait_ready() < 0) {
+        fprintf(stderr,
+                "Recovery: TX_LOW gagal mencapai READY.\n");
+        tx_low_control(TX_LOW_STOP);
+        return -1;
+    }
+
+    printf("Recovery: TX_LOW dimulai kembali selama %d detik.\n",
+           (int)remaining);
+    return 0;
+}
+
+
 static void handle_commit(
     const char *ip,
     const char *mac,
@@ -1640,6 +1919,7 @@ static void handle_commit(
 )
 {
     struct in_addr addr;
+    int stop_tx_low = 0;
 
     if (inet_pton(AF_INET, ip, &addr) != 1 ||
         !valid_mac(mac)) {
@@ -1765,11 +2045,15 @@ static void handle_commit(
                      state.paid_amount,
                      duration_minutes,
                      state.expires_at);
+            stop_tx_low = 1;
         }
 
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
+        if (stop_tx_low) {
+            tx_low_control(TX_LOW_STOP);
+        }
         return;
 }
 
@@ -1846,6 +2130,7 @@ static void handle_commit(
 
     state.balance = 0;
     state.active = 0;
+    state.coin_deadline = 0;
     state.committed = 1;
 
     if (save_state(&state) < 0) {
@@ -1877,6 +2162,8 @@ static void handle_commit(
     unlock_payment_state(state_lockfd);
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
+    
+    tx_low_control(TX_LOW_STOP);
 }
 
 
@@ -2105,12 +2392,24 @@ static void handle_cancel(
     unlock_payment_state(state_lockfd);
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
+
+    tx_low_control(TX_LOW_STOP);
 }
+
 int main(void)
 {
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
     signal(SIGPIPE, SIG_IGN);
+
+    if (read_coin_window_duration() < 0) {
+        fprintf(stderr,
+                "Konfigurasi TX_LOW_DURATION tidak valid!\n");
+        return 1;
+    }
+
+    printf("Coin window duration: %d detik\n",
+           coin_window_duration);
         
     printf("================================\n");
     printf("       PAYMENTD STAGE A\n");
@@ -2142,8 +2441,6 @@ int main(void)
     }
 
     printf("Last event ID: %llu\n", state.last_event_id);
-    printf("Sistem siap memproses antrean.\n");
-    fflush(stdout);
 
     int socket_fd = setup_socket();
 
@@ -2151,6 +2448,16 @@ int main(void)
         return 1;
 
     
+    if (recover_tx_low() < 0) {
+        fprintf(stderr,
+                "Paymentd: recovery TX_LOW gagal; daemon dibatalkan.\n");
+        close(socket_fd);
+        unlink(SOCKET_FILE);
+        return 1;
+    }
+    printf("Sistem siap memproses antrean.\n");
+    fflush(stdout);
+
     while (running) {
         expire_payment_session();
 
@@ -2178,6 +2485,7 @@ int main(void)
         sleep(1);
     }
 
+    tx_low_control(TX_LOW_STOP);
     close(socket_fd);
     unlink(SOCKET_FILE);
 

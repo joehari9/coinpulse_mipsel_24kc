@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#include <limits.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -18,6 +20,12 @@
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
 #define PID_FILE "/var/run/tx_low.pid"
+#define READY_FILE "/var/run/tx_low.ready"
+#define RESTART_REQUEST_FILE "/var/run/tx_low.restart_request"
+#define RESTART_ACK_FILE "/var/run/tx_low.restart_ack"
+#define RESTART_LOCK_FILE "/var/run/tx_low.restart_lock"
+#define RESTART_REQUEST_TMP_FILE "/var/run/tx_low.restart_request.tmp"
+#define RESTART_ACK_TMP_FILE "/var/run/tx_low.restart_ack.tmp"
 #define MAX_DURATION 86400
 #define MAX_LINE 256
 #define MAX_PORT 128
@@ -170,14 +178,24 @@ static int read_pid(void)
 {
     FILE *fp;
     long pid;
-    char extra;
+    int c;
 
     fp = fopen(PID_FILE, "r");
     if (!fp)
         return -1;
 
-    if (fscanf(fp, "%ld %c", &pid, &extra) != 1 ||
+    if (fscanf(fp, "%ld", &pid) != 1 ||
         pid <= 1 || pid > 2147483647L) {
+        fclose(fp);
+        return -1;
+    }
+
+    do {
+        c = fgetc(fp);
+    } while (c == ' ' || c == '\t' ||
+             c == '\r' || c == '\n');
+
+    if (c != EOF) {
         fclose(fp);
         return -1;
     }
@@ -224,17 +242,10 @@ static int create_pid_file(void)
             }
 
             if (process_is_tx_low((pid_t)old_pid)) {
-                if (kill((pid_t)old_pid, SIGUSR1) == 0) {
-                    fprintf(stderr,
-                            "TX_LOW sudah aktif. Gunakan --restart "
-                            "untuk mengulang timer.\n");
-                    return -2;
-                }
-
-                if (errno != ESRCH) {
-                    perror("Gagal memeriksa proses TX_LOW");
-                    return -1;
-                }
+                fprintf(stderr,
+                        "TX_LOW sudah aktif. Gunakan --restart "
+                        "untuk mengulang timer.\n");
+                return -2;
             }
             else {
                 if (kill((pid_t)old_pid, 0) == 0 || errno == EPERM) {
@@ -262,6 +273,66 @@ static int create_pid_file(void)
     return -1;
 }
 
+static int read_ready_pid(void)
+{
+    FILE *fp;
+    long pid;
+    char extra;
+
+    fp = fopen(READY_FILE, "r");
+    if (!fp)
+        return -1;
+
+    if (fscanf(fp, "%ld %c", &pid, &extra) != 1 ||
+        pid <= 1 || pid > 2147483647L) {
+        fclose(fp);
+        return -1;
+    }
+
+    fclose(fp);
+    return (int)pid;
+}
+
+static int create_ready_file(void)
+{
+    int fd;
+    char buffer[32];
+    int len;
+
+    fd = open(READY_FILE, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
+        return -1;
+
+    len = snprintf(buffer, sizeof(buffer), "%ld\n",
+                   (long)getpid());
+
+    if (write(fd, buffer, len) != len) {
+        close(fd);
+        unlink(READY_FILE);
+        return -1;
+    }
+
+    close(fd);
+    return 0;
+}
+
+static void remove_ready_file(void)
+{
+    FILE *fp;
+    long pid;
+    char extra;
+
+    fp = fopen(READY_FILE, "r");
+    if (!fp)
+        return;
+
+    if (fscanf(fp, "%ld %c", &pid, &extra) == 1 &&
+        pid == (long)getpid())
+        unlink(READY_FILE);
+
+    fclose(fp);
+}
+
 static void remove_pid_file(void)
 {
     int pid = read_pid();
@@ -270,29 +341,197 @@ static void remove_pid_file(void)
         unlink(PID_FILE);
 }
 
+static int tx_low_is_ready(void)
+{
+    int pid;
+    int ready_pid;
+
+    pid = read_pid();
+    ready_pid = read_ready_pid();
+
+    if (pid < 0 || ready_pid < 0)
+        return 0;
+
+    if (pid != ready_pid)
+        return 0;
+
+    if (!process_is_tx_low((pid_t)pid))
+        return 0;
+
+    return 1;
+}
+
+static int read_restart_record(const char *path,
+                               pid_t *pid_out,
+                               unsigned long *seq_out)
+{
+    FILE *fp;
+    long pid;
+    unsigned long seq;
+    int c;
+
+    fp = fopen(path, "r");
+    if (!fp)
+        return -1;
+
+    if (fscanf(fp, "%ld %lu", &pid, &seq) != 2 ||
+        pid <= 1 || pid > INT_MAX || seq == 0) {
+        fclose(fp);
+        return -1;
+    }
+
+    do {
+        c = fgetc(fp);
+    } while (c == ' ' || c == '\t' ||
+             c == '\r' || c == '\n');
+
+    if (c != EOF) {
+        fclose(fp);
+        return -1;
+    }
+
+    fclose(fp);
+    *pid_out = (pid_t)pid;
+    *seq_out = seq;
+    return 0;
+}
+
+static int write_restart_record(const char *path,
+                                const char *tmp_path,
+                                pid_t pid,
+                                unsigned long seq)
+{
+    int fd;
+    int len;
+    int written = 0;
+    char buffer[64];
+
+    len = snprintf(buffer, sizeof(buffer), "%ld %lu\n",
+                   (long)pid, seq);
+
+    if (len <= 0 || (size_t)len >= sizeof(buffer))
+        return -1;
+
+    fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0)
+        return -1;
+
+    while (written < len) {
+        int n = write(fd, buffer + written, len - written);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+
+        if (n == 0) {
+            close(fd);
+            unlink(tmp_path);
+            return -1;
+        }
+
+        written += n;
+    }
+
+    if (close(fd) < 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+
+    if (rename(tmp_path, path) < 0) {
+        unlink(tmp_path);
+        return -1;
+    }
+
+    return 0;
+}
+
 static int restart_tx_low(void)
 {
-    int pid = read_pid();
+    int lockfd = -1;
+    int pid;
+    int i;
+    int result = 1;
+    pid_t record_pid;
+    pid_t ack_pid;
+    unsigned long record_seq;
+    unsigned long ack_seq;
+    unsigned long seq = 1;
 
-    if (pid < 0) {
-        fprintf(stderr, "TX_LOW belum aktif. Tidak ada timer untuk diulang.\n");
+    lockfd = open(RESTART_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (lockfd < 0) {
+        perror("Gagal membuka lock restart TX_LOW");
         return 1;
     }
 
-    if (!process_is_tx_low((pid_t)pid)) {
-        fprintf(stderr,
-                "PID tidak cocok dengan proses tx_low. "
-                "Tidak mengirim sinyal.\n");
-        return 1;
+    if (flock(lockfd, LOCK_EX) < 0) {
+        perror("Gagal mengunci restart TX_LOW");
+        goto out;
+    }
+
+    pid = read_pid();
+    if (pid < 0 || !tx_low_is_ready()) {
+        fprintf(stderr, "TX_LOW tidak aktif atau PID tidak valid.\n");
+        goto out;
+    }
+
+    if (read_restart_record(RESTART_REQUEST_FILE,
+                            &record_pid, &record_seq) == 0 &&
+        record_pid == (pid_t)pid) {
+        if (record_seq >= seq) {
+            if (record_seq == ULONG_MAX) {
+                fprintf(stderr, "Sequence restart TX_LOW habis.\n");
+                goto out;
+            }
+            seq = record_seq + 1;
+        }
+    }
+
+    if (read_restart_record(RESTART_ACK_FILE,
+                            &ack_pid, &ack_seq) == 0 &&
+        ack_pid == (pid_t)pid && ack_seq >= seq) {
+        if (ack_seq == ULONG_MAX) {
+            fprintf(stderr, "Sequence ACK TX_LOW habis.\n");
+            goto out;
+        }
+        seq = ack_seq + 1;
+    }
+
+    if (write_restart_record(RESTART_REQUEST_FILE,
+                             RESTART_REQUEST_TMP_FILE,
+                             (pid_t)pid, seq) < 0) {
+        perror("Gagal menulis request restart TX_LOW");
+        goto out;
     }
 
     if (kill((pid_t)pid, SIGUSR1) < 0) {
-        perror("Gagal mengirim permintaan restart");
-        return 1;
+        perror("Gagal mengirim sinyal restart TX_LOW");
+        goto out;
     }
 
-    printf("Permintaan restart timer TX_LOW dikirim.\n");
-    return 0;
+    for (i = 0; i < 5; i++) {
+        if (read_restart_record(RESTART_ACK_FILE,
+                                &ack_pid, &ack_seq) == 0 &&
+            ack_pid == (pid_t)pid && ack_seq == seq) {
+            printf("Restart TX_LOW berhasil. ACK=%lu\n", seq);
+            result = 0;
+            goto out;
+        }
+        sleep(1);
+    }
+
+    fprintf(stderr,
+            "Timeout: ACK restart TX_LOW tidak diterima. Sequence=%lu\n",
+            seq);
+
+out:
+    flock(lockfd, LOCK_UN);
+    close(lockfd);
+    return result;
 }
 
 static int stop_tx_low(void)
@@ -303,7 +542,23 @@ static int stop_tx_low(void)
     pid = read_pid();
 
     if (pid < 0) {
-        fprintf(stderr, "Tidak ada PID TX_LOW yang valid. Periksa %s\n",
+        if (access(PID_FILE, F_OK) < 0 && errno == ENOENT) {
+            if (access(READY_FILE, F_OK) == 0) {
+                fprintf(stderr,
+                        "READY file tertinggal. Periksa %s secara manual.\n",
+                        READY_FILE);
+                return 1;
+            }
+            if (errno != ENOENT) {
+                perror("Gagal memeriksa READY file");
+                return 1;
+            }
+
+            printf("Proses TX_LOW tidak sedang berjalan.\n");
+            return 0;
+        }
+
+        fprintf(stderr, "PID file TX_LOW tidak valid. Periksa %s\n",
                 PID_FILE);
         return 1;
     }
@@ -321,14 +576,23 @@ static int stop_tx_low(void)
     }
 
     printf("Perintah penghentian TX_LOW dikirim.\n");
-    fflush(stdout);
 
     for (i = 0; i < 5; i++) {
         sleep(1);
 
         if (access(PID_FILE, F_OK) < 0) {
-            printf("Proses TX_LOW sudah berhenti.\n");
-            return 0;
+            if (errno != ENOENT) {
+                perror("Gagal memeriksa PID file");
+                return 1;
+            }
+            if (access(READY_FILE, F_OK) < 0) {
+                if (errno == ENOENT) {
+                    printf("Proses TX_LOW sudah berhenti.\n");
+                    return 0;
+                }
+                perror("Gagal memeriksa READY file");
+                return 1;
+            }
         }
     }
 
@@ -338,16 +602,69 @@ static int stop_tx_low(void)
     return 1;
 }
 
+static int process_restart_request(int duration,
+                                   int *remaining,
+                                   unsigned long *last_seq)
+{
+    pid_t request_pid;
+    unsigned long request_seq;
+    pid_t ack_pid;
+    unsigned long ack_seq;
+
+    if (read_restart_record(RESTART_REQUEST_FILE,
+                            &request_pid, &request_seq) < 0)
+        return 0;
+
+    if (request_pid != getpid() || request_seq <= *last_seq)
+        return 0;
+
+    if (read_restart_record(RESTART_ACK_FILE,
+                            &ack_pid, &ack_seq) == 0 &&
+        ack_pid == getpid() && ack_seq == request_seq) {
+        *last_seq = request_seq;
+        return 0;
+    }
+
+    *remaining = duration;
+
+    if (write_restart_record(RESTART_ACK_FILE,
+                             RESTART_ACK_TMP_FILE,
+                             getpid(), request_seq) < 0) {
+        fprintf(stderr, "Gagal menulis ACK restart TX_LOW.\n");
+        return -1;
+    }
+
+    *last_seq = request_seq;
+
+    printf("Timer TX_LOW dimulai ulang: %d detik. ACK=%lu\n",
+           duration, request_seq);
+    fflush(stdout);
+
+    return 1;
+}
+
 int main(int argc, char *argv[])
 {
     char device[MAX_PORT];
     int duration = 0;
+    int custom_duration = 0;
     int fd;
     int remaining;
+    unsigned long last_restart_seq = 0;
     int exit_status = 0;
     int pid_result;
     sigset_t block_set;
     sigset_t old_set;
+
+    if (argc == 2 && strcmp(argv[1], "--status") == 0) {
+        if (tx_low_is_ready()) {
+            printf("TX_LOW READY. PID=%d\n", read_pid());
+            return 0;
+        }
+
+        printf("TX_LOW NOT READY.\n");
+        return 1;
+    }
 
     if (argc == 2 && strcmp(argv[1], "--check") == 0) {
         if (read_config(device, sizeof(device), &duration) < 0) {
@@ -367,9 +684,25 @@ int main(int argc, char *argv[])
     if (argc == 2 && strcmp(argv[1], "--stop") == 0)
         return stop_tx_low();
 
-    if (argc != 1) {
+    if (argc == 3 && strcmp(argv[1], "--start-for") == 0) {
+        char *endptr;
+        long value;
+
+        errno = 0;
+        value = strtol(argv[2], &endptr, 10);
+
+        if (errno != 0 || endptr == argv[2] ||
+            *endptr != '\0' ||
+            value < 1 || value > MAX_DURATION) {
+            fprintf(stderr, "Durasi --start-for tidak valid.\n");
+            return 1;
+        }
+
+        custom_duration = (int)value;
+    }
+    else if (argc != 1) {
         fprintf(stderr,
-                "Penggunaan: %s [--check | --restart | --stop]\n",
+                "Penggunaan: %s [--status | --check | --restart | --stop | --start-for DETIK]\n",
                 argv[0]);
         return 1;
     }
@@ -381,6 +714,18 @@ int main(int argc, char *argv[])
 
     if (install_signal_handlers() < 0) {
         perror("Gagal memasang signal handler");
+        return 1;
+    }
+
+    if (access(READY_FILE, F_OK) == 0) {
+        fprintf(stderr,
+                "READY file sudah ada. Periksa %s sebelum START.\n",
+                READY_FILE);
+        return 1;
+    }
+
+    if (errno != ENOENT) {
+        perror("Gagal memeriksa READY file");
         return 1;
     }
 
@@ -429,22 +774,34 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    if (create_ready_file() < 0) {
+        perror("Gagal membuat TX_LOW readiness file");
+        clear_tx_break(fd);
+        sigprocmask(SIG_SETMASK, &old_set, NULL);
+        close(fd);
+        remove_pid_file();
+        return 1;
+    }
+
     if (sigprocmask(SIG_SETMASK, &old_set, NULL) < 0) {
         perror("Gagal memulihkan signal mask");
         exit_status = 1;
         stop_requested = 1;
     }
 
+    remaining = (custom_duration > 0) ? custom_duration : duration;
+
     printf("TXD LOW pada %s selama %d detik.\n",
-           device, duration);
+           device,
+           (custom_duration > 0) ? custom_duration : duration);
+
     fflush(stdout);
-
-    remaining = duration;
-
     while (remaining > 0 && !stop_requested) {
         if (restart_requested) {
             restart_requested = 0;
-            remaining = duration;
+            if (process_restart_request(duration, &remaining,
+                                        &last_restart_seq) < 0)
+                fprintf(stderr, "Pemrosesan restart TX_LOW gagal.\n");
         }
 
         if (stop_requested)
@@ -454,11 +811,9 @@ int main(int argc, char *argv[])
 
         if (restart_requested) {
             restart_requested = 0;
-            remaining = duration;
-
-            printf("Timer TX_LOW dimulai ulang: %d detik.\n",
-                   duration);
-            fflush(stdout);
+            if (process_restart_request(duration, &remaining,
+                                        &last_restart_seq) < 0)
+                fprintf(stderr, "Pemrosesan restart TX_LOW gagal.\n");
         }
     }
 
@@ -470,6 +825,8 @@ int main(int argc, char *argv[])
         printf("TXD kembali ke kondisi idle.\n");
         fflush(stdout);
     }
+
+    remove_ready_file();
 
     if (close(fd) < 0) {
         perror("Gagal menutup port serial");
