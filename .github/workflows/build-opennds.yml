@@ -63,12 +63,11 @@ jobs:
           sed -i "s|^PKG_HASH:=.*|PKG_HASH:=$HASH|" \
             "$SDK_DIR/package/opennds/Makefile"
 
-      - name: Install build dependencies
+      - name: Install GNU Coreutils
         run: |
           sudo apt-get update
-          sudo apt-get install -y coreutils
-          command -v ginstall || true
-          apt-cache policy coreutils
+          sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
+          install --version
             
       - name: Configure package selection
         run: |
