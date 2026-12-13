@@ -17,10 +17,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Cache OpenWrt SDK
+        id: sdk-cache
         uses: actions/cache@v4
         with:
           path: ${{ env.SDK_DIR }}
           key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-v1
+
+      - name: Show SDK cache result
+        run: echo "SDK cache-hit = ${{ steps.sdk-cache.outputs.cache-hit }}"
 
       - name: Download and extract SDK if needed
         run: |
