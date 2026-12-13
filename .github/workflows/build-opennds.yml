@@ -83,7 +83,7 @@ jobs:
 
       - name: Compile libmicrohttpd dependency
         run: |
-          make -C "$SDK_DIR" package/libs/libmicrohttpd/compile/no-ssl V=s
+          make -C "$SDK_DIR" package/libs/libmicrohttpd/compile V=s
 
       - name: Compile openNDS
         run: |
