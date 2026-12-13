@@ -62,6 +62,11 @@ jobs:
           HASH=$(sha256sum "$SDK_DIR/dl/opennds-$OPENNDS_VERSION.tar.gz" | awk '{print $1}')
           sed -i "s|^PKG_HASH:=.*|PKG_HASH:=$HASH|" \
             "$SDK_DIR/package/opennds/Makefile"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coreutils
             
       - name: Configure package selection
         run: |
