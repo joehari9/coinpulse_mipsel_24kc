@@ -1,0 +1,105 @@
+name: Build openNDS MIPS (separate)
+
+on:
+  workflow_dispatch:
+
+env:
+  SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
+  SDK_URL: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+  OPENNDS_VERSION: 11.2.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache OpenWrt SDK
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK_DIR }}
+          key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-v1
+
+      - name: Download and extract SDK if needed
+        run: |
+          if [ ! -d "$SDK_DIR" ] || \
+             ! find "$SDK_DIR/staging_dir" -type f \
+             -name 'mipsel-openwrt-linux-musl-gcc' | grep -q .; then
+            echo "SDK belum tersedia, mengunduh..."
+            wget "$SDK_URL" -O sdk.tar.xz
+            tar -xf sdk.tar.xz
+            rm sdk.tar.xz
+          else
+            echo "SDK ditemukan."
+          fi
+
+      - name: Get OpenWrt 23.05 libmicrohttpd package
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse \
+            --branch openwrt-23.05 \
+            https://github.com/openwrt/packages.git packages-feed
+          cd packages-feed
+          git sparse-checkout set libs/libmicrohttpd
+          cd ..
+          mkdir -p "$SDK_DIR/package/libs"
+          cp -a packages-feed/libs/libmicrohttpd "$SDK_DIR/package/libs/"
+
+      - name: Get openNDS source
+        run: |
+          git clone --depth 1 --branch "v$OPENNDS_VERSION" \
+            https://github.com/openNDS/openNDS.git openNDS
+          cp -a openNDS/linux_openwrt/opennds "$SDK_DIR/package/opennds"
+
+          # The upstream package Makefile leaves PKG_HASH as a placeholder.
+          # Calculate the checksum of the exact tagged source archive.
+          mkdir -p "$SDK_DIR/dl"
+          wget -q \
+            "https://codeload.github.com/openNDS/openNDS/tar.gz/v$OPENNDS_VERSION" \
+            -O "$SDK_DIR/dl/opennds-$OPENNDS_VERSION.tar.gz"
+          HASH=$(sha256sum "$SDK_DIR/dl/opennds-$OPENNDS_VERSION.tar.gz" | awk '{print $1}')
+          sed -i "s|^PKG_HASH:=.*|PKG_HASH:=$HASH|" \
+            "$SDK_DIR/package/opennds/Makefile"
+          echo "openNDS v$OPENNDS_VERSION source SHA256: $HASH"
+
+      - name: Configure package selection
+        run: |
+          cd "$SDK_DIR"
+          scripts/config -e CONFIG_PACKAGE_opennds
+          scripts/config -e CONFIG_PACKAGE_libmicrohttpd-no-ssl
+          make defconfig
+          grep -E '^CONFIG_PACKAGE_(opennds|libmicrohttpd-no-ssl)=' .config
+
+      - name: Compile libmicrohttpd dependency
+        run: |
+          make -C "$SDK_DIR" package/libs/libmicrohttpd/compile V=s
+
+      - name: Compile openNDS
+        run: |
+          make -C "$SDK_DIR" package/opennds/compile V=s
+
+      - name: Collect and verify IPK packages
+        run: |
+          mkdir -p dist
+          find "$SDK_DIR/bin/packages" -type f \
+            \( -name 'opennds_*.ipk' -o -name 'libmicrohttpd-no-ssl_*.ipk' \) \
+            -exec cp -v {} dist/ \;
+
+          if ! ls dist/opennds_*.ipk >/dev/null 2>&1; then
+            echo "ERROR: openNDS IPK tidak ditemukan."
+            find "$SDK_DIR/bin/packages" -type f -name '*.ipk' -print
+            exit 1
+          fi
+
+          echo "Paket hasil kompilasi:"
+          ls -lh dist/
+          sha256sum dist/*.ipk
+
+      - name: Upload openNDS packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: opennds-${{ env.OPENNDS_VERSION }}-openwrt-23.05.5-mipsel-24kc
+          path: dist/*.ipk
+          if-no-files-found: error
