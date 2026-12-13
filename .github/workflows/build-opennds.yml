@@ -62,13 +62,12 @@ jobs:
           HASH=$(sha256sum "$SDK_DIR/dl/opennds-$OPENNDS_VERSION.tar.gz" | awk '{print $1}')
           sed -i "s|^PKG_HASH:=.*|PKG_HASH:=$HASH|" \
             "$SDK_DIR/package/opennds/Makefile"
-          echo "openNDS v$OPENNDS_VERSION source SHA256: $HASH"
-
+            
       - name: Configure package selection
         run: |
           cd "$SDK_DIR"
-          scripts/config -e CONFIG_PACKAGE_opennds
-          scripts/config -e CONFIG_PACKAGE_libmicrohttpd-no-ssl
+          echo "CONFIG_PACKAGE_opennds=m" >> .config
+          echo "CONFIG_PACKAGE_libmicrohttpd-no-ssl=m" >> .config
           make defconfig
           grep -E '^CONFIG_PACKAGE_(opennds|libmicrohttpd-no-ssl)=' .config
 
