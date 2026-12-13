@@ -418,16 +418,26 @@ document.addEventListener("DOMContentLoaded", function () {
         })
         .catch(function (error) {
             // Respons jaringan gagal tidak membuktikan server gagal memproses BAYAR.
-            // Jangan kirim ulang BAYAR; buka kunci lalu rekonsiliasi melalui STATUS.
-            ajaxState.transaction = null;
-            window.koinPaymentInProgress = false;
+            // Jangan kirim ulang BAYAR. Muat ulang ThemeSpec tanpa action/continue:
+            // ThemeSpec akan memeriksa committed=1 dan memulihkan alur Continue.
+            ajaxState.transaction = "pay-uncertain";
+            window.koinPaymentInProgress = true;
             if (message) {
                 message.textContent = "Hasil pembayaran belum dapat dipastikan: " +
-                    error.message + ". Memeriksa status sesi...";
+                    error.message + ". Memeriksa konfirmasi pembayaran...";
             }
-            if (typeof window.startKoinPolling === "function") {
-                window.startKoinPolling();
+
+            var portalUrl = form.getAttribute("action");
+            if (!portalUrl) {
+                if (message) {
+                    message.textContent +=
+                        " Silakan buka kembali portal untuk memeriksa status pembayaran.";
+                }
+                return;
             }
+
+            window.location.replace(portalUrl + "?fas=" +
+                encodeURIComponent(fasInput.value));
         })
         .finally(function () {
             form.dataset.loading = "0";
