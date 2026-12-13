@@ -74,14 +74,12 @@ jobs:
           cd "$SDK_DIR"
           echo "CONFIG_PACKAGE_opennds=m" >> .config
           echo "CONFIG_PACKAGE_libmicrohttpd-no-ssl=m" >> .config
-
-          echo "PATH=$PATH"
-          command -v install || true
-          ls -l /usr/bin/install || true
-          /usr/bin/install --version || true
+          echo "# CONFIG_PACKAGE_libmicrohttpd-ssl is not set" >> .config
 
           make defconfig
-          grep -E '^CONFIG_PACKAGE_(opennds|libmicrohttpd-no-ssl)=' .config
+
+          echo "=== PEMILIHAN VARIAN ==="
+          grep -E '^CONFIG_PACKAGE_libmicrohttpd-(no-ssl|ssl)=' .config || true
 
       - name: Compile libmicrohttpd dependency
         run: |
