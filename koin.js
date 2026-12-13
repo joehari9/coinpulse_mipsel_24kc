@@ -239,11 +239,41 @@ document.addEventListener("DOMContentLoaded", function () {
                 throw new Error("Data saldo tidak valid");
             }
 
+            if (active === 0) {
+                // STATUS memastikan sesi sudah tidak aktif (misalnya BATAL
+                // berhasil di server tetapi respons AJAX terputus).
+                window.koinSessionActive = false;
+                if (typeof window.stopRefresh === "function") {
+                    window.stopRefresh();
+                }
+                if (typeof window.stopKoinCountdown === "function") {
+                    window.stopKoinCountdown();
+                }
+
+                if (saldo) saldo.textContent = "0";
+                if (payForm) payForm.style.display = "none";
+
+                var sessionPanel = document.getElementById("sessionPanel");
+                var startPanel = document.getElementById("startPanel");
+                if (sessionPanel) sessionPanel.style.display = "none";
+                if (startPanel) startPanel.style.display = "";
+
+                var startMessage = document.getElementById("startMessage");
+                if (startMessage) {
+                    startMessage.textContent =
+                        "Sesi sudah tidak aktif. Anda dapat memulai sesi baru.";
+                }
+                if (manual && message) {
+                    message.textContent = "Sesi sudah tidak aktif.";
+                }
+                return;
+            }
+
             if (saldo) saldo.textContent = balance;
 
             if (payForm) {
                 payForm.style.display =
-                    active === 1 && balance > 0 ? "" : "none";
+                    balance > 0 ? "" : "none";
             }
 
             if (typeof window.syncKoinCountdown === "function") {
