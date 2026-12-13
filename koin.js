@@ -172,9 +172,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
     var inFlight = false;
     var refreshTimer = null;
+    var ajaxState = window.koinAjaxState ||
+        (window.koinAjaxState = { generation: 0, transaction: null });
 
     function updateStatus(manual) {
-        if (inFlight) return;
+        if (inFlight || ajaxState.transaction) return;
+        var requestGeneration = ajaxState.generation;
 
         if (!fasInput || !fasInput.value) {
             if (manual && message) {
@@ -217,7 +220,9 @@ document.addEventListener("DOMContentLoaded", function () {
             });
         })
         .then(function (data) {
-            if (window.koinPaymentInProgress) return;
+            if (requestGeneration !== ajaxState.generation ||
+                ajaxState.transaction ||
+                window.koinPaymentInProgress) return;
             if (!data || data.success !== true) {
                 throw new Error(
                     data && data.error ? data.error : "Status tidak valid"
@@ -250,14 +255,15 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         })
         .catch(function (error) {
-            if (message) {
+            if (requestGeneration === ajaxState.generation &&
+                !ajaxState.transaction && message) {
                 message.textContent = "Gagal AJAX: " + error.message;
             }
         })
         .finally(function () {
             inFlight = false;
 
-            if (manual && button) {
+            if (manual && button && !ajaxState.transaction) {
                 button.disabled = false;
                 button.value = "Perbarui Saldo";
             }
@@ -298,11 +304,13 @@ document.addEventListener("DOMContentLoaded", function () {
     var fasInput = form.querySelector('input[name="fas"]');
     var button = form.querySelector('input[type="submit"]');
     var message = document.getElementById("ajaxMessage");
+    var ajaxState = window.koinAjaxState ||
+        (window.koinAjaxState = { generation: 0, transaction: null });
 
     form.addEventListener("submit", function (event) {
         event.preventDefault();
 
-        if (form.dataset.loading === "1") return;
+        if (form.dataset.loading === "1" || ajaxState.transaction) return;
 
         if (!fasInput || !fasInput.value) {
             if (message) message.textContent = "Data sesi tidak ditemukan.";
@@ -310,6 +318,8 @@ document.addEventListener("DOMContentLoaded", function () {
         }
 
         form.dataset.loading = "1";
+        ajaxState.transaction = "pay";
+        ajaxState.generation += 1;
         window.koinPaymentInProgress = true;
         if (typeof window.stopRefresh === "function") window.stopRefresh();
         if (button) {
@@ -377,9 +387,17 @@ document.addEventListener("DOMContentLoaded", function () {
             continueForm.submit();
         })
         .catch(function (error) {
+            // Respons jaringan gagal tidak membuktikan server gagal memproses BAYAR.
+            // Jangan kirim ulang BAYAR; buka kunci lalu rekonsiliasi melalui STATUS.
+            ajaxState.transaction = null;
             window.koinPaymentInProgress = false;
-            if (typeof window.startKoinPolling === "function") window.startKoinPolling();
-            if (message) message.textContent = "Gagal AJAX: " + error.message;
+            if (message) {
+                message.textContent = "Hasil pembayaran belum dapat dipastikan: " +
+                    error.message + ". Memeriksa status sesi...";
+            }
+            if (typeof window.startKoinPolling === "function") {
+                window.startKoinPolling();
+            }
         })
         .finally(function () {
             form.dataset.loading = "0";
@@ -400,15 +418,19 @@ document.addEventListener("DOMContentLoaded", function () {
     var fasInput = form.querySelector('input[name="fas"]');
     var message = document.getElementById("ajaxMessage");
     var cancelInFlight = false;
+    var ajaxState = window.koinAjaxState ||
+        (window.koinAjaxState = { generation: 0, transaction: null });
 
     window.cancelKoinSession = function () {
-        if (cancelInFlight) return;
+        if (cancelInFlight || ajaxState.transaction) return;
         if (!fasInput || !fasInput.value) {
             if (message) message.textContent = "Data sesi tidak ditemukan.";
             return;
         }
 
         cancelInFlight = true;
+        ajaxState.transaction = "cancel";
+        ajaxState.generation += 1;
         button.disabled = true;
         button.textContent = "Sedang membatalkan ...";
 
@@ -442,6 +464,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     data.error : "Pembatalan gagal.");
             }
 
+            ajaxState.transaction = null;
             window.koinSessionActive = false;
 
             var sessionPanel = document.getElementById("sessionPanel");
@@ -465,8 +488,12 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         })
         .catch(function (error) {
+            // Status pembatalan tidak pasti bila respons jaringan terputus.
+            // Jangan mengirim BATAL ulang; periksa kondisi sesi melalui STATUS.
+            ajaxState.transaction = null;
             if (message) {
-                message.textContent = "Gagal membatalkan sesi: " + error.message;
+                message.textContent = "Hasil pembatalan belum dapat dipastikan: " +
+                    error.message + ". Memeriksa status sesi...";
             }
             if (typeof window.startKoinPolling === "function") {
                 window.startKoinPolling();
