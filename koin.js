@@ -239,6 +239,12 @@ document.addEventListener("DOMContentLoaded", function () {
                 throw new Error("Data saldo tidak valid");
             }
 
+            // Hapus notifikasi kegagalan polling lama setelah STATUS pulih.
+            // Pesan sukses manual tetap ditangani di bawah.
+            if (!manual && message) {
+                message.textContent = "";
+            }
+
             if (active === 0) {
                 // STATUS memastikan sesi sudah tidak aktif (misalnya BATAL
                 // berhasil di server tetapi respons AJAX terputus).
