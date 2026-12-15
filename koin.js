@@ -159,7 +159,7 @@ document.addEventListener("DOMContentLoaded", function () {
     };
 });
 
-// AJAX SALDO DAN POLLING OTOMATIS
+// AJAX STATUS MANUAL DAN SSE SALDO
 document.addEventListener("DOMContentLoaded", function () {
     var form = document.getElementById("refreshForm");
     if (!form) return;
@@ -171,7 +171,46 @@ document.addEventListener("DOMContentLoaded", function () {
     var payForm = document.getElementById("payForm");
 
     var inFlight = false;
-    var refreshTimer = null;
+    var eventSource = null;
+
+    function startKoinEvents() {
+        if (eventSource || typeof EventSource === "undefined") return;
+
+        eventSource = new EventSource("http://192.168.10.1:8080/events");
+
+        eventSource.addEventListener("coin", function (event) {
+            if (window.koinPaymentInProgress) return;
+
+            var data;
+            try {
+                data = JSON.parse(event.data);
+            } catch (error) {
+                return;
+            }
+
+            var balance = Number(data.saldo);
+            if (!Number.isFinite(balance)) return;
+
+            if (saldo) saldo.textContent = balance;
+
+            if (payForm) {
+                payForm.style.display =
+                    window.koinSessionActive && balance > 0 ? "" : "none";
+            }
+
+            if (message && message.textContent.indexOf("Gagal AJAX:") === 0) {
+                message.textContent = "";
+            }
+        });
+        // EventSource akan mencoba tersambung kembali secara otomatis.
+    }
+
+    function stopKoinEvents() {
+        if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+        }
+    }
 
     function updateStatus(manual) {
         if (inFlight) return;
@@ -271,22 +310,17 @@ document.addEventListener("DOMContentLoaded", function () {
 
     window.startKoinPolling = function () {
         window.koinSessionActive = true;
-        if (refreshTimer !== null) return;
-
         form.setAttribute("data-enabled", "1");
 
+        // Satu kali AJAX untuk mengambil status sesi dan countdown terkini.
         updateStatus(false);
 
-        refreshTimer = setInterval(function () {
-            updateStatus(false);
-        }, 500);
+        // Setelah itu saldo diperbarui melalui SSE, bukan polling AJAX 500 ms.
+        startKoinEvents();
     };
 
     window.stopRefresh = function () {
-        if (refreshTimer !== null) {
-            clearInterval(refreshTimer);
-            refreshTimer = null;
-        }
+        stopKoinEvents();
     };
 });
 
