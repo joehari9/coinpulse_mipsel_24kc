@@ -171,6 +171,7 @@ document.addEventListener("DOMContentLoaded", function () {
     var payForm = document.getElementById("payForm");
 
     var inFlight = false;
+    var pendingStatus = false;
     var eventSource = null;
 
     function startKoinEvents() {
@@ -181,6 +182,8 @@ document.addEventListener("DOMContentLoaded", function () {
         eventSource.addEventListener("coin", function (event) {
             if (window.koinPaymentInProgress) return;
 
+            // SSE hanya menjadi pemicu. Saldo tetap dibaca dari paymentd
+            // melalui AJAX STATUS, bukan dari /tmp/koin.json.
             var data;
             try {
                 data = JSON.parse(event.data);
@@ -188,18 +191,12 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            var balance = Number(data.saldo);
-            if (!Number.isFinite(balance)) return;
+            if (!data || !Number.isFinite(Number(data.event_id))) return;
 
-            if (saldo) saldo.textContent = balance;
-
-            if (payForm) {
-                payForm.style.display =
-                    window.koinSessionActive && balance > 0 ? "" : "none";
-            }
-
-            if (message && message.textContent.indexOf("Gagal AJAX:") === 0) {
-                message.textContent = "";
+            if (inFlight) {
+                pendingStatus = true;
+            } else {
+                updateStatus(false);
             }
         });
         // EventSource akan mencoba tersambung kembali secara otomatis.
@@ -299,6 +296,11 @@ document.addEventListener("DOMContentLoaded", function () {
             if (manual && button) {
                 button.disabled = false;
                 button.value = "Perbarui Saldo";
+            }
+
+            if (pendingStatus && !window.koinPaymentInProgress) {
+                pendingStatus = false;
+                updateStatus(false);
             }
         });
     }
