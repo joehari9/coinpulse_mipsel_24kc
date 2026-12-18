@@ -1275,179 +1275,143 @@ static int valid_mac(const char *mac)
 
 
 static void handle_start(
-    const char *ip,
-    const char *mac,
-    char *response,
-    size_t response_size
+    const char *ip, const char *mac,
+    char *response, size_t response_size
 )
 {
     struct in_addr addr;
-
-    if (inet_pton(AF_INET, ip, &addr) != 1 ||
-        !valid_mac(mac)) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"invalid_identity\"}\n");
-        return;
-    }
-
-    int lockfd = lock_payment_state();
-
-    if (lockfd < 0) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_lock_failed\"}\n");
-        return;
-    }
-
+    int event_lockfd = -1, state_lockfd = -1;
+    int resumed = 0;
     PaymentState state;
 
+    if (inet_pton(AF_INET, ip, &addr) != 1 || !valid_mac(mac)) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"invalid_identity\"}\n");
+        return;
+    }
+
+    /* Lock lifecycle selalu event queue -> payment state. */
+    event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    if (event_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"event_lock_open_failed\"}\n");
+        goto out;
+    }
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR) continue;
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
+        goto out;
+    }
+
+    /* Selesaikan antrean sebelum membaca/membuat sesi. */
+    if (flush_event_queue() < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"event_flush_failed\"}\n");
+        goto out;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"state_lock_failed\"}\n");
+        goto out;
+    }
     if (load_state(&state) < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_read_failed\"}\n");
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"state_read_failed\"}\n");
+        goto out;
     }
 
     long long now = (long long)time(NULL);
-
     if (now <= 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"clock_error\"}\n");
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"clock_error\"}\n");
+        goto out;
     }
-
-    int resumed = 0;
-
-    /*
-     * COMMIT sudah dilakukan, tetapi autentikasi
-     * openNDS belum dikonfirmasi.
-     */
     if (state.committed == 1) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"commit_pending\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"commit_pending\"}\n");
+        goto out;
     }
 
     if (state.active) {
-
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
-
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"session_busy\"}\n");
-
-            unlock_payment_state(lockfd);
-            return;
+                     "{\"success\":false,\"error\":\"session_busy\"}\n");
+            goto out;
         }
-
-        /* Jendela pemasukan koin sudah habis. */
         if (now >= state.coin_deadline) {
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"coin_window_expired\"}\n");
-
-            unlock_payment_state(lockfd);
-            return;
+                     "{\"success\":false,\"error\":\"coin_window_expired\"}\n");
+            goto out;
         }
-
-        /* Perangkat sama: saldo tetap. */
         resumed = 1;
-
     } else {
-
-        /*
-         * Membuat sesi baru.
-         * last_event_id sengaja tidak direset.
-         */
         state.active = 1;
         state.balance = 0;
         state.started_at = now;
         state.expires_at = 0;
         state.coin_deadline = 0;
-
         state.committed = 0;
         state.paid_amount = 0;
         state.committed_at = 0;
-
-        snprintf(state.owner_ip,
-                 sizeof(state.owner_ip), "%s", ip);
-
-        snprintf(state.owner_mac,
-                 sizeof(state.owner_mac), "%s", mac);
+        snprintf(state.owner_ip, sizeof(state.owner_ip), "%s", ip);
+        snprintf(state.owner_mac, sizeof(state.owner_mac), "%s", mac);
     }
 
     if (now > LLONG_MAX - coin_window_duration) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"clock_overflow\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"clock_overflow\"}\n");
+        goto out;
     }
-
     state.coin_deadline = now + coin_window_duration;
-
     if (save_state(&state) < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_save_failed\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"state_save_failed\"}\n");
+        goto out;
     }
 
-    unlock_payment_state(lockfd);
+    unlock_payment_state(state_lockfd);
+    state_lockfd = -1;
 
+    /* Event lock mencegah CANCEL/COMMIT/expiry menyela START TX_LOW. */
     if (resumed) {
         if (tx_low_restart_or_recover() < 0) {
             tx_low_control(TX_LOW_STOP);
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"tx_low_not_ready\"}\n");
-            return;
+                     "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+            goto out;
         }
-    } else {
-        if (tx_low_control(TX_LOW_START) < 0) {
-            tx_low_control(TX_LOW_STOP);
-            snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"tx_low_not_ready\"}\n");
-            return;
-        }
+    } else if (tx_low_control(TX_LOW_START) < 0) {
+        tx_low_control(TX_LOW_STOP);
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+        goto out;
     }
 
     if (tx_low_wait_ready() < 0) {
         tx_low_control(TX_LOW_STOP);
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"tx_low_not_ready\"}\n");
-        return;
+                 "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+        goto out;
     }
 
     snprintf(response, response_size,
-             "{\"success\":true,"
-             "\"action\":\"%s\","
-             "\"active\":%d,"
-             "\"balance\":%lld,"
+             "{\"success\":true,\"action\":\"%s\","
+             "\"active\":%d,\"balance\":%lld,"
              "\"coin_deadline\":%lld}\n",
              resumed ? "resumed" : "started",
-             state.active,
-             state.balance,
-             state.coin_deadline);
+             state.active, state.balance, state.coin_deadline);
 
-}
-
-
-
-static void serve_socket_once(int server_fd)
+out:
+    if (state_lockfd >= 0) unlock_payment_state(state_lockfd);
+    if (event_lockfd >= 0) {
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+    }
+}static void serve_socket_once(int server_fd)
 {
     int client = accept(server_fd, NULL, NULL);
 
