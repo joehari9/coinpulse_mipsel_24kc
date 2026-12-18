@@ -13,6 +13,8 @@
 static int test_worker_ready;
 static int test_fail_rename;
 static int test_fail_pending_unlink;
+static int test_start_for_calls;
+static long long test_last_start_for_seconds;
 
 static int paymentd_test_system(const char *command);
 static int paymentd_test_rename(const char *oldpath, const char *newpath);
@@ -61,8 +63,18 @@ static int paymentd_test_system(const char *command)
         return 0;
     }
 
-    if (strstr(command, "--start-for") ||
-        strstr(command, "--restart") ||
+    if (strstr(command, "--start-for")) {
+        const char *arg = strstr(command, "--start-for");
+        long long seconds = 0;
+        if (arg && sscanf(arg, "--start-for %lld", &seconds) == 1) {
+            test_start_for_calls++;
+            test_last_start_for_seconds = seconds;
+        }
+        test_worker_ready = 1;
+        return 0;
+    }
+
+    if (strstr(command, "--restart") ||
         strcmp(command, TX_LOW_START) == 0 ||
         strcmp(command, TX_LOW_RESTART) == 0) {
         test_worker_ready = 1;
@@ -114,6 +126,8 @@ static void reset_runtime(void)
     test_worker_ready = 1;
     test_fail_rename = 0;
     test_fail_pending_unlink = 0;
+    test_start_for_calls = 0;
+    test_last_start_for_seconds = 0;
     tx_low_reconciled_event_id = 0;
     tx_low_reconciled_valid = 0;
     coin_window_duration = 60;
@@ -400,6 +414,32 @@ static void test_expiry_preserves_event_sequence(void)
           "expiry clears session balance but preserves last_event_id");
 }
 
+static void test_repeated_start_does_not_extend_coin_window(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    state.balance = 500;
+    state.coin_deadline = now + 40;
+    long long original_deadline = state.coin_deadline;
+    CHECK(save_state(&state) == 0,
+          "prepare active session with an existing coin deadline");
+
+    char response[512];
+    handle_start("192.0.2.10", "02:00:00:00:00:10",
+                 response, sizeof(response));
+
+    CHECK(strstr(response, "\\"action\\":\\"resumed\\"") != NULL,
+          "same owner can resume an active session");
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.coin_deadline == original_deadline,
+          "repeated START preserves the original coin deadline");
+    CHECK(test_start_for_calls == 1 &&
+          test_last_start_for_seconds >= 35 &&
+          test_last_start_for_seconds <= 40,
+          "resumed TX_LOW uses only the remaining deadline, not a fresh window");
+}
+
 static void test_periodic_worker_health_recovery(void)
 {
     PaymentState state = active_fixture();
@@ -460,6 +500,9 @@ int main(void)
 
     reset_runtime();
     test_expiry_preserves_event_sequence();
+
+    reset_runtime();
+    test_repeated_start_does_not_extend_coin_window();
 
     reset_runtime();
     test_periodic_worker_health_recovery();
