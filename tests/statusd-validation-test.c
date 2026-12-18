@@ -13,10 +13,10 @@ static int failures;
 
 #define CHECK(condition, message) do { \
     if (!(condition)) { \
-        fprintf(stderr, "FAIL: %s (line %d)\\n", message, __LINE__); \
+        fprintf(stderr, "FAIL: %s (line %d)\n", message, __LINE__); \
         failures++; \
     } else { \
-        printf("PASS: %s\\n", message); \
+        printf("PASS: %s\n", message); \
     } \
 } while (0)
 
@@ -58,9 +58,9 @@ int main(void)
           "negative balance is rejected");
 
     if (failures) {
-        fprintf(stderr, "%d statusd test(s) failed.\\n", failures);
+        fprintf(stderr, "%d statusd test(s) failed.\n", failures);
         return 1;
     }
-    printf("All statusd validation tests passed.\\n");
+    printf("All statusd validation tests passed.\n");
     return 0;
 }
