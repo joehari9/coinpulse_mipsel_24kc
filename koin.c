@@ -213,6 +213,16 @@ static int load_config(Config *c)
 
     fclose(f);
 
+    /* Nominal koin aktif harus mengikuti satuan pembayaran Rp500. */
+    for (int i = 0; i < SLOT_KOIN; i++) {
+        if (c->nominal[i] != 0 &&
+            (c->nominal[i] < 500 || c->nominal[i] % 500 != 0)) {
+            fprintf(stderr,
+                    "PULSA_%d harus 0 atau kelipatan Rp500\\n", i + 1);
+            return -1;
+        }
+    }
+
     if (!baud_constant(c->baudrate)) {
         fprintf(stderr, "Baud rate tidak didukung\n");
         return -1;
