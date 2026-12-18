@@ -348,7 +348,7 @@ static int save_state(const PaymentState *s)
     }
 
     if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 ||
+        s->balance < 0 || s->balance % 500 != 0 ||
         s->started_at < 0 ||
         s->expires_at < 0 ||
         s->coin_deadline < 0 ||
@@ -654,7 +654,7 @@ if (parse_state_line(line, s, 11) == 0) {
 
 /* Validasi nilai state. */  
 if ((s->active != 0 && s->active != 1) ||  
-    s->balance < 0 ||  
+    s->balance < 0 || s->balance % 500 != 0 ||  
     s->started_at < 0 ||  
     s->expires_at < 0 ||  
     s->coin_deadline < 0 ||  
