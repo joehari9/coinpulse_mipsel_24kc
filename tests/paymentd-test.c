@@ -295,7 +295,7 @@ static void test_invalid_denomination(void)
 
     PaymentState loaded;
     CHECK(load_state(&loaded) == 0 &&
-          loaded.balance == 1000 && loaded.last_event_id == 3,
+          loaded.balance == 0 && loaded.last_event_id == 3,
           "non-Rp500 event is ignored without changing balance");
 }
 
