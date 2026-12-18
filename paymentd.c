@@ -99,1189 +99,14 @@ static void handle_start(
     const char *mac,
     char *response,
     size_t response_size
-);
-
-static void serve_socket_once(int server_fd);
-static int setup_socket(void);
-
-static volatile sig_atomic_t running = 1;
-static int coin_window_duration = 0;
-
-static int read_coin_window_duration(void)
-{
-    FILE *fp;
-    char line[256];
-    int found = 0;
-
-    fp = fopen(CONFIG_FILE, "r");
-    if (!fp)
-        return -1;
-
-    while (fgets(line, sizeof(line), fp)) {
-        char *key = line;
-        char *value;
-        char *end;
-        long number;
-        size_t len;
-
-        while (*key == ' ' || *key == '\t')
-            key++;
-
-        if (*key == '#' || *key == '\n' || *key == '\0')
-            continue;
-
-        value = strchr(key, '=');
-        if (!value)
-            continue;
-
-        *value++ = '\0';
-
-        end = key + strlen(key);
-        while (end > key && (end[-1] == ' ' || end[-1] == '\t'))
-            *--end = '\0';
-
-        if (strcmp(key, "TX_LOW_DURATION") != 0)
-            continue;
-
-        while (*value == ' ' || *value == '\t')
-            value++;
-
-        len = strcspn(value, "\r\n#");
-        value[len] = '\0';
-
-        while (len > 0 && (value[len - 1] == ' ' || value[len - 1] == '\t'))
-            value[--len] = '\0';
-
-        errno = 0;
-        number = strtol(value, &end, 10);
-
-        if (errno != 0 || end == value || *end != '\0' ||
-            number <= 0 || number > MAX_DURATION) {
-            fclose(fp);
-            return -1;
-        }
-
-        coin_window_duration = (int)number;
-        found = 1;
-        break;
-    }
-
-    if (ferror(fp)) {
-        fclose(fp);
-        return -1;
-    }
-
-    fclose(fp);
-    return found ? 0 : -1;
-}
-
-static void handle_signal(int sig)
-{
-    (void)sig;
-    running = 0;
-}
-
-static int tx_low_control(const char *command)
-{
-    int result = system(command);
-
-    if (result == -1) {
-        perror("TX_LOW: gagal menjalankan perintah");
-        return -1;
-    }
-
-    if (result != 0) {
-        fprintf(stderr,
-                "TX_LOW: perintah gagal, status=%d\n",
-                result);
-        return -1;
-    }
-
-    return 0;
-}
-static int tx_low_wait_ready(void)
-{
-    int attempt;
-
-    for (attempt = 0; attempt < 20; attempt++) {
-        int result = system("/root/tx_low --status >/dev/null 2>&1");
-
-        if (result == 0)
-            return 0;
-
-        usleep(100000);
-    }
-
-    fprintf(stderr, "TX_LOW: READY tidak tercapai dalam 2 detik.\n");
-    return -1;
-}
-
-/* Pulihkan TX_LOW hanya selama sisa coin window yang tersimpan. */
-static int tx_low_start_for_deadline(long long deadline)
-{
-    long long now = (long long)time(NULL);
-    long long remaining;
-    char command[128];
-    int len;
-
-    if (now <= 0)
-        return -1;
-    if (deadline <= now)
-        return 0;
-
-    remaining = deadline - now;
-    if (remaining > MAX_DURATION)
-        return -1;
-
-    len = snprintf(command, sizeof(command),
-                   "/root/tx_low --start-for %lld >/dev/null 2>&1 &",
-                   remaining);
-    if (len < 0 || (size_t)len >= sizeof(command))
-        return -1;
-    if (tx_low_control(command) < 0)
-        return -1;
-
-    return tx_low_wait_ready();
-}
-
-static int tx_low_restart_or_recover(void)
-{
-    if (tx_low_control(TX_LOW_RESTART) == 0) {
-        if (tx_low_wait_ready() == 0)
-            return 0;
-
-        fprintf(stderr,
-                "TX_LOW: RESTART belum mencapai READY. Pemulihan dimulai.\n");
-    } else {
-        fprintf(stderr,
-                "TX_LOW: RESTART gagal. Pemulihan dimulai.\n");
-    }
-
-    if (tx_low_control(TX_LOW_STOP) < 0) {
-        fprintf(stderr,
-                "TX_LOW: STOP gagal. START ulang dibatalkan.\n");
-        return -1;
-    }
-
-    if (tx_low_control(TX_LOW_START) < 0) {
-        fprintf(stderr,
-                "TX_LOW: START ulang gagal.\n");
-        return -1;
-    }
-
-    if (tx_low_wait_ready() < 0) {
-        fprintf(stderr,
-                "TX_LOW: READY gagal setelah pemulihan.\n");
-        tx_low_control(TX_LOW_STOP);
-        return -1;
-    }
-
-    return 0;
-}
-
-static int write_all(int fd, const char *data, size_t len)
-{
-    size_t pos = 0;
-
-    while (pos < len) {
-        ssize_t n = write(fd, data + pos, len - pos);
-
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            return -1;
-        }
-
-        if (n == 0)
-            return -1;
-
-        pos += (size_t)n;
-    }
-
-    return 0;
-}
-
-static int save_state(const PaymentState *s)
-{
-    char temp[160];
-    char data[384];
-
-    /*
-     * Pastikan string IP dan MAC memiliki terminator.
-     */
-    if (memchr(s->owner_ip, '\0', sizeof(s->owner_ip)) == NULL ||
-        memchr(s->owner_mac, '\0', sizeof(s->owner_mac)) == NULL)
-        return -1;
-
-    /*
-     * Validasi pasangan IP dan MAC.
-     */
-    if (strcmp(s->owner_ip, "-") == 0) {
-        if (strcmp(s->owner_mac, "-") != 0)
-            return -1;
-    } else {
-        struct in_addr addr;
-
-        if (inet_pton(AF_INET, s->owner_ip, &addr) != 1 ||
-            !valid_mac(s->owner_mac))
-            return -1;
-    }
-
-    if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 ||
-        s->started_at < 0 ||
-        s->expires_at < 0 ||
-        s->coin_deadline < 0 ||
-        s->committed < 0 ||
-        s->committed > 2 ||
-        s->paid_amount < 0 ||
-        s->committed_at < 0)
-        return -1;
-        
-    snprintf(temp, sizeof(temp), "%s.tmp", STATE_FILE);
-
-    int len = snprintf(
-        data, sizeof(data),
-        "{\"active\":%d,\"balance\":%lld,"
-        "\"last_event_id\":%llu,"
-        "\"started_at\":%lld,\"expires_at\":%lld,"
-        "\"coin_deadline\":%lld,"
-        "\"owner_ip\":\"%s\",\"owner_mac\":\"%s\","
-        "\"committed\":%d,\"paid_amount\":%lld,"
-        "\"committed_at\":%lld}\n",
-        s->active,
-        s->balance,
-        s->last_event_id,
-        s->started_at,
-        s->expires_at,
-        s->coin_deadline,
-        s->owner_ip,
-        s->owner_mac,
-        s->committed,
-        s->paid_amount,
-        s->committed_at
-    );
-
-    if (len < 0 || (size_t)len >= sizeof(data))
-        return -1;
-
-    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-
-    if (fd < 0)
-        return -1;
-
-    int result = write_all(fd, data, (size_t)len);
-
-    if (result == 0 && fsync(fd) < 0)
-        result = -1;
-
-    if (close(fd) < 0 && result == 0)
-        result = -1;
-
-    if (result < 0) {
-        unlink(temp);
-        return -1;
-    }
-
-    if (rename(temp, STATE_FILE) < 0) {
-        unlink(temp);
-        return -1;
-    }
-
-    return 0;
-}
-
-
-static int expect_text(const char **p, const char *text)
-{
-    size_t len = strlen(text);
-
-    if (strncmp(*p, text, len) != 0)
-        return -1;
-
-    *p += len;
-    return 0;
-}
-
-
-static int parse_state_uint(
-    const char **p,
-    unsigned long long *value
-)
-{
-    char *end;
-
-    if (**p < '0' || **p > '9')
-        return -1;
-
-    errno = 0;
-
-    unsigned long long result = strtoull(*p, &end, 10);
-
-    if (errno == ERANGE || end == *p)
-        return -1;
-
-    *value = result;
-    *p = end;
-
-    return 0;
-}
-
-
-static int parse_state_ll(
-    const char **p,
-    long long *value
-)
-{
-    unsigned long long result;
-
-    if (parse_state_uint(p, &result) < 0)
-        return -1;
-
-    if (result > LLONG_MAX)
-        return -1;
-
-    *value = (long long)result;
-
-    return 0;
-}
-
-
-static int parse_state_int(
-    const char **p,
-    int *value
-)
-{
-    unsigned long long result;
-
-    if (parse_state_uint(p, &result) < 0)
-        return -1;
-
-    if (result > INT_MAX)
-        return -1;
-
-    *value = (int)result;
-
-    return 0;
-}
-
-
-static int parse_state_string(
-    const char **p,
-    char *output,
-    size_t output_size
-)
-{
-    if (**p != '"')
-        return -1;
-
-    (*p)++;
-
-    size_t i = 0;
-
-    while (**p != '\0' && **p != '"') {
-        unsigned char c = (unsigned char)**p;
-
-        /* String hanya menerima karakter sederhana. */
-        if (c < 0x20 || c == '\\')
-            return -1;
-
-        if (i + 1 >= output_size)
-            return -1;
-
-        output[i++] = **p;
-        (*p)++;
-    }
-
-    if (**p != '"')
-        return -1;
-
-    (*p)++;
-
-    output[i] = '\0';
-
-    return 0;
-}
-
-
-static int parse_state_line(
-    const char *line,
-    PaymentState *s,
-    int fields
-)
-{
-    const char *p = line;
-
-    memset(s, 0, sizeof(*s));
-
-    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");
-    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");
-
-    if (expect_text(&p, "{\"active\":") < 0 ||
-        parse_state_int(&p, &s->active) < 0 ||
-        expect_text(&p, ",\"balance\":") < 0 ||
-        parse_state_ll(&p, &s->balance) < 0 ||
-        expect_text(&p, ",\"last_event_id\":") < 0 ||
-        parse_state_uint(&p, &s->last_event_id) < 0 ||
-        expect_text(&p, ",\"started_at\":") < 0 ||
-        parse_state_ll(&p, &s->started_at) < 0 ||
-        expect_text(&p, ",\"expires_at\":") < 0 ||
-        parse_state_ll(&p, &s->expires_at) < 0)
-        return -1;
-
-    if (fields >= 8) {
-        if (expect_text(&p, ",\"coin_deadline\":") < 0 ||
-            parse_state_ll(&p, &s->coin_deadline) < 0 ||
-            expect_text(&p, ",\"owner_ip\":") < 0 ||
-            parse_state_string(
-                &p, s->owner_ip, sizeof(s->owner_ip)
-            ) < 0 ||
-            expect_text(&p, ",\"owner_mac\":") < 0 ||
-            parse_state_string(
-                &p, s->owner_mac, sizeof(s->owner_mac)
-            ) < 0)
-            return -1;
-    }
-
-    if (fields == 11) {
-        if (expect_text(&p, ",\"committed\":") < 0 ||
-            parse_state_int(&p, &s->committed) < 0 ||
-            expect_text(&p, ",\"paid_amount\":") < 0 ||
-            parse_state_ll(&p, &s->paid_amount) < 0 ||
-            expect_text(&p, ",\"committed_at\":") < 0 ||
-            parse_state_ll(&p, &s->committed_at) < 0)
-            return -1;
-    }
-
-    if (expect_text(&p, "}") < 0)
-        return -1;
-
-    while (*p == ' ' || *p == '\t' ||
-           *p == '\r' || *p == '\n')
-        p++;
-
-    if (*p != '\0')
-        return -1;
-
-    return 0;
-}
-
-
-
-static int load_state(PaymentState *s)
-{
-FILE *fp = fopen(STATE_FILE, "r");
-
-if (!fp) {  
-    if (errno != ENOENT)  
-        return -1;  
-
-    memset(s, 0, sizeof(*s));  
-    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");  
-    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");  
-
-    return save_state(s);  
-}  
-
-char line[512];  
-
-if (!fgets(line, sizeof(line), fp)) {  
-    fclose(fp);  
-    return -1;  
-}  
-
-/* Tolak file yang terlalu panjang atau memiliki baris tambahan. */  
-if (!strchr(line, '\n') && !feof(fp)) {  
-    fclose(fp);  
-    return -1;  
-}  
-
-int extra = fgetc(fp);  
-
-if (extra != EOF || ferror(fp)) {  
-    fclose(fp);  
-    return -1;  
-}  
-
-fclose(fp);  
-
-
-int count = 0;  
-int migrate = 0;  
-
-/*  
- * Coba format terbaru: 11 field.  
- */  
-if (parse_state_line(line, s, 11) == 0) {  
-    count = 11;  
-} else if (parse_state_line(line, s, 8) == 0) {  
-    /*  
-     * Format sebelumnya: 8 field.  
-     */  
-    count = 8;  
-    migrate = 1;  
-} else if (parse_state_line(line, s, 5) == 0) {  
-    /*  
-     * Format lama: 5 field.  
-     */  
-    count = 5;  
-    migrate = 1;  
-    s->coin_deadline = 0;  
-} else {  
-    fprintf(stderr, "Format payment state tidak valid.\n");  
-    return -1;  
-}  
-
-/* Validasi nilai state. */  
-if ((s->active != 0 && s->active != 1) ||  
-    s->balance < 0 ||  
-    s->started_at < 0 ||  
-    s->expires_at < 0 ||  
-    s->coin_deadline < 0 ||  
-    s->committed < 0 ||  
-    s->committed > 2 ||  
-    s->paid_amount < 0 ||  
-    s->committed_at < 0)  
-    return -1;  
-
-/*  
- * Validasi konsistensi transaksi.  
- */  
-
-if (s->committed == 0) {  
-    if (s->paid_amount != 0 ||  
-        s->committed_at != 0)  
-        return -1;  
-}  
-
-if (s->committed == 1 || s->committed == 2) {  
-    if (s->active != 0 ||  
-        s->balance != 0 ||  
-        s->paid_amount <= 0 ||  
-        s->paid_amount % 500 != 0 ||  
-        s->committed_at <= 0)  
-        return -1;  
-
-    long long units = s->paid_amount / 500;  
-
-    if (units > LLONG_MAX / 1800)  
-        return -1;  
-
-    long long duration = units * 1800;  
-
-    if (s->committed_at > LLONG_MAX - duration)  
-        return -1;  
-
-    if (s->expires_at != s->committed_at + duration)  
-        return -1;  
-}  
-
-/* Validasi identitas pemilik sesi. */  
-if (strcmp(s->owner_ip, "-") != 0) {  
-    struct in_addr addr;  
-
-    if (inet_pton(AF_INET, s->owner_ip, &addr) != 1 ||  
-        !valid_mac(s->owner_mac))  
-        return -1;  
-
-} else if (strcmp(s->owner_mac, "-") != 0) {  
-    return -1;  
-}  
-
-/*  
- * Tolak migrasi jika sesi lama masih aktif  
- * dan formatnya belum memiliki identitas pemilik.  
- */  
-if (migrate && count == 5 && s->active == 1) {  
-    fprintf(stderr,  
-            "State lama memiliki active=1. "  
-            "Migrasi ditolak; periksa state secara manual.\n");  
-    return -1;  
-}  
-
-/* Simpan ulang state lama dalam format 11 field. */  
-if (migrate)  
-    return save_state(s);  
-
-return 0;
-
-}
-
-static int parse_unsigned(
-    const char **p,
-    unsigned long long *value
-)
-{
-    char *end;
-
-    if (**p < '0' || **p > '9')
-        return -1;
-
-    errno = 0;
-    unsigned long long result = strtoull(*p, &end, 10);
-
-    if (errno == ERANGE || end == *p)
-        return -1;
-
-    *value = result;
-    *p = end;
-
-    return 0;
-}
-
-
-static int parse_signed(
-    const char **p,
-    long long *value
-)
-{
-    char *end;
-
-    if (**p < '0' || **p > '9')
-        return -1;
-
-    errno = 0;
-    long long result = strtoll(*p, &end, 10);
-
-    if (errno == ERANGE || end == *p)
-        return -1;
-
-    *value = result;
-    *p = end;
-
-    return 0;
-}
-
-static int parse_event(
-    const char *line,
-    unsigned long long *id,
-    long long *timestamp,
-    long long *nominal,
-    int *pulses
-)
-{
-    const char *p = line;
-    unsigned long long event_id;
-    long long event_time;
-    long long event_nominal;
-    long long event_pulses;
-
-    if (strncmp(p, "{\"id\":", 6) != 0)
-        return -1;
-
-    p += 6;
-
-    if (parse_unsigned(&p, &event_id) < 0)
-        return -1;
-
-    if (strncmp(p, ",\"time\":", 8) != 0)
-        return -1;
-
-    p += 8;
-
-    if (parse_signed(&p, &event_time) < 0)
-        return -1;
-
-    if (strncmp(p, ",\"nominal\":", 11) != 0)
-        return -1;
-
-    p += 11;
-
-    if (parse_signed(&p, &event_nominal) < 0)
-        return -1;
-
-    if (strncmp(p, ",\"pulsa\":", 9) != 0)
-        return -1;
-
-    p += 9;
-
-    if (parse_signed(&p, &event_pulses) < 0)
-        return -1;
-
-    if (*p++ != '}')
-        return -1;
-
-    while (*p == ' ' || *p == '\t' ||
-           *p == '\r' || *p == '\n')
-        p++;
-
-    if (*p != '\0')
-        return -1;
-
-    if (event_id == 0 ||
-        event_time <= 0 ||
-        event_nominal <= 0 ||
-        event_pulses <= 0 ||
-        event_pulses > INT_MAX)
-        return -1;
-
-    *id = event_id;
-    *timestamp = event_time;
-    *nominal = event_nominal;
-    *pulses = (int)event_pulses;
-
-    return 0;
-}
-
-
-/*
- * Rotasi antrean ketika LOCK_FILE sudah dikunci
- * oleh pemanggil.
- */
-static int rotate_queue_locked(void)
-{
-    int fd;
-    struct stat st;
-
-    /* Pending lama harus diselesaikan lebih dahulu. */
-    if (access(PENDING_FILE, F_OK) == 0)
-        return 0;
-
-    /* Pastikan file event tersedia. */
-    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
-    if (fd < 0)
-        return -1;
-
-    if (close(fd) < 0)
-        return -1;
-
-    if (stat(EVENT_FILE, &st) < 0)
-        return -1;
-
-    /* Tidak ada event untuk dipindahkan. */
-    if (st.st_size == 0)
-        return 0;
-
-    /* Pindahkan antrean event menjadi pending. */
-    if (rename(EVENT_FILE, PENDING_FILE) < 0)
-        return -1;
-
-    /*
-     * Buat file event baru.
-     * Pending tetap dipertahankan jika gagal.
-     */
-    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
-    if (fd < 0)
-        return -1;
-
-    if (close(fd) < 0)
-        return -1;
-
-    return 1;
-}
-
-
-/*
- * Fungsi rotasi biasa.
- * Mengambil dan melepaskan LOCK_FILE sendiri.
- */
-static int rotate_queue(void)
-{
-    int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
-
-    if (lockfd < 0)
-        return -1;
-
-    while (flock(lockfd, LOCK_EX) < 0) {
-        if (errno == EINTR)
-            continue;
-
-        close(lockfd);
-        return -1;
-    }
-
-    int result = rotate_queue_locked();
-
-    if (flock(lockfd, LOCK_UN) < 0)
-        result = -1;
-
-    if (close(lockfd) < 0)
-        result = -1;
-
-    return result;
-}
-
-/*
- * Tahap A:
- * Belum ada sesi pembayaran aktif.
- * Event dicatat sebagai sudah diamati, tetapi tidak
- * dikreditkan ke saldo siapa pun.
- */
-
-static int lock_payment_state(void)
-{
-    int fd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
-
-    if (fd < 0)
-        return -1;
-
-    while (flock(fd, LOCK_EX) < 0) {
-        if (errno == EINTR)
-            continue;
-
-        close(fd);
-        return -1;
-    }
-
-    return fd;
-}
-
-
-static void unlock_payment_state(int fd)
-{
-    if (fd >= 0) {
-        flock(fd, LOCK_UN);
-        close(fd);
-    }
-}
-
-
-static int process_pending(void)
-{
-    FILE *fp = fopen(PENDING_FILE, "r+");
-
-    if (!fp)
-        return errno == ENOENT ? 0 : -1;
-
-    int lockfd = lock_payment_state();
-
-    if (lockfd < 0) {
-        fclose(fp);
-        fprintf(stderr, "Gagal mengunci state pembayaran!\n");
-        return -1;
-    }
-
-    PaymentState state;
-
-    if (load_state(&state) < 0) {
-        fprintf(stderr, "Gagal membaca state pembayaran!\n");
-        fclose(fp);
-        unlock_payment_state(lockfd);
-        return -1;
-    }
-
-    char line[BUFFER_SIZE];
-
-    unsigned long long id;
-    long long timestamp, nominal;
-    int pulses;
-
-    int result = 0;
-    int restart_needed = 0;
-
-    while (1) {
-        long line_start = ftell(fp);
-
-        if (line_start < 0) {
-            fprintf(stderr, "Gagal membaca posisi pending!\n");
-            result = -1;
-            break;
-        }
-
-        if (!fgets(line, sizeof(line), fp))
-            break;
-
-        int has_newline = strchr(line, '\n') != NULL;
-
-        /*
-         * Baris memenuhi buffer tetapi belum mencapai newline
-         * dan belum EOF: kemungkinan event terlalu panjang.
-         * Jangan dipotong atau dikarantina.
-         */
-        if (!has_newline && !feof(fp)) {
-            fprintf(stderr, "Event terlalu panjang!\n");
-            result = -1;
-            break;
-        }
-
-        /*
-         * Validasi event.
-         */
-        if (parse_event(
-                line,
-                &id,
-                &timestamp,
-                &nominal,
-                &pulses
-            ) < 0) {
-
-            /*
-             * Hanya baris terakhir tanpa newline yang gagal
-             * diparse yang boleh masuk karantina.
-             */
-            if (!has_newline && feof(fp)) {
-                size_t tail_len = strlen(line);
-
-                int badfd = open(
-                    BAD_FILE,
-                    O_WRONLY | O_CREAT | O_APPEND,
-                    0600
-                );
-
-                if (badfd < 0) {
-                    perror("Membuka file karantina");
-                    result = -1;
-                    break;
-                }
-
-                int bad_result = write_all(
-                    badfd,
-                    line,
-                    tail_len
-                );
-
-                if (bad_result == 0)
-                    bad_result = write_all(badfd, "\n", 1);
-
-                if (bad_result == 0 && fsync(badfd) < 0)
-                    bad_result = -1;
-
-                if (close(badfd) < 0)
-                    bad_result = -1;
-
-                if (bad_result < 0) {
-                    perror("Menyimpan event karantina");
-                    result = -1;
-                    break;
-                }
-
-                /*
-                 * Kembali ke awal baris yang rusak,
-                 * lalu buang bagian tersebut dari pending.
-                 */
-                if (fseek(fp, line_start, SEEK_SET) < 0) {
-                    perror("Mengatur posisi pending");
-                    result = -1;
-                    break;
-                }
-
-                if (ftruncate(fileno(fp), (off_t)line_start) < 0) {
-                    perror("Memotong pending");
-                    result = -1;
-                    break;
-                }
-
-                if (fsync(fileno(fp)) < 0) {
-                    perror("Menyimpan perubahan pending");
-                    result = -1;
-                    break;
-                }
-
-                printf(
-                    "Event terakhir tidak lengkap dipindahkan ke %s\n",
-                    BAD_FILE
-                );
-
-                break;
-            }
-
-            /*
-             * Baris yang sudah memiliki newline tetapi rusak
-             * bukan dianggap potongan append. Pending ditahan
-             * agar tidak ada event yang diam-diam dibuang.
-             */
-            fprintf(stderr, "Format event tidak valid!\n");
-            result = -1;
-            break;
-        }
-
-        (void)pulses;
-
-        /*
-         * Event yang sudah pernah diproses tidak dikreditkan lagi.
-         */
-        if (id <= state.last_event_id)
-            continue;
-
-        int credited = 0;
-        long long now = (long long)time(NULL);
-
-        if (state.active &&
-            state.committed == 0 &&
-            timestamp >= state.started_at &&
-            timestamp <= state.coin_deadline &&
-            timestamp <= now &&
-            nominal > 0 &&
-            state.balance <= LLONG_MAX - nominal &&
-            timestamp <= LLONG_MAX - coin_window_duration) {
-
-            state.balance += nominal;
-
-            long long new_deadline = timestamp + coin_window_duration;
-
-            if (new_deadline > state.coin_deadline)
-                state.coin_deadline = new_deadline;
-
-            credited = 1;
-        }
-
-        /*
-         * ID tetap dicatat meskipun event tidak memenuhi
-         * syarat untuk dikreditkan.
-         */
-        state.last_event_id = id;
-
-        if (save_state(&state) < 0) {
-            fprintf(stderr, "Gagal menyimpan state!\n");
-            result = -1;
-            break;
-        }
-
-        if (credited) {
-            restart_needed = 1;
-        }
-
-        if (credited) {
-            printf(
-                "Event %llu dikreditkan: Rp%lld, saldo Rp%lld\n",
-                id,
-                nominal,
-                state.balance
-            );
-        } else {
-            printf(
-                "Event %llu diabaikan: Rp%lld\n",
-                id,
-                nominal
-            );
-        }
-
-        fflush(stdout);
-    }
-
-    if (ferror(fp))
-        result = -1;
-
-    if (fclose(fp) != 0) {
-        perror("Menutup pending");
-        result = -1;
-    }
-
-    /*
-     * Pending dihapus hanya jika semua event yang tersisa
-     * sudah diproses atau potongan terakhir berhasil dikarantina.
-     */
-    if (result == 0) {
-        if (unlink(PENDING_FILE) < 0 && errno != ENOENT) {
-            perror("Menghapus pending");
-            result = -1;
-        }
-    }
-
-    unlock_payment_state(lockfd);
-
-    if (restart_needed) {
-        if (tx_low_restart_or_recover() < 0) { result = -1; }
-
-        if (tx_low_wait_ready() < 0) {
-            fprintf(stderr,
-                    "Event: TX_LOW tidak mencapai READY setelah kredit koin.\n");
-
-            tx_low_control(TX_LOW_STOP);
-            result = -1;
-        }
-    }
-    return result;
-}
-
-
-//soket
-
-
-static int setup_socket(void)
-{
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-
-    if (fd < 0) {
-        perror("Gagal membuat Unix socket");
-        return -1;
-    }
-
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-
-    addr.sun_family = AF_UNIX;
-
-    if (snprintf(addr.sun_path, sizeof(addr.sun_path),
-                 "%s", SOCKET_FILE) >= sizeof(addr.sun_path)) {
-        fprintf(stderr, "Path Unix socket terlalu panjang!\n");
-        close(fd);
-        return -1;
-    }
-
-    unlink(SOCKET_FILE);
-
-    if (bind(fd, (struct sockaddr *)&addr,
-             sizeof(addr)) < 0) {
-        perror("Gagal bind socket");
-        close(fd);
-        return -1;
-    }
-
-    if (chmod(SOCKET_FILE, 0600) < 0) {
-        perror("Gagal mengatur permission socket");
-        close(fd);
-        unlink(SOCKET_FILE);
-        return -1;
-    }
-
-    if (listen(fd, 4) < 0) {
-        perror("Gagal listen socket");
-        close(fd);
-        unlink(SOCKET_FILE);
-        return -1;
-    }
-
-    int flags = fcntl(fd, F_GETFL, 0);
-
-    if (flags < 0 ||
-        fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-        perror("Gagal mengatur socket nonblocking");
-        close(fd);
-        unlink(SOCKET_FILE);
-        return -1;
-    }
-
-    printf("Unix socket aktif: %s\n", SOCKET_FILE);
-    fflush(stdout);
-
-    return fd;
-}
-
-
-static int valid_mac(const char *mac)
-{
-    if (strlen(mac) != 17)
-        return 0;
-
-    for (int i = 0; i < 17; i++) {
-        if (i == 2 || i == 5 || i == 8 ||
-            i == 11 || i == 14) {
-            if (mac[i] != ':')
-                return 0;
-        } else {
-            if (!((mac[i] >= '0' && mac[i] <= '9') ||
-                  (mac[i] >= 'a' && mac[i] <= 'f') ||
-                  (mac[i] >= 'A' && mac[i] <= 'F')))
-                return 0;
-        }
-    }
-
-    return 1;
-}
-
-
-
-static void handle_start(
-    const char *ip,
-    const char *mac,
-    char *response,
-    size_t response_size
 )
 {
     struct in_addr addr;
+    int event_lockfd = -1;
+    int state_lockfd = -1;
+    int resumed = 0;
+    int result = -1;
+    PaymentState state;
 
     if (inet_pton(AF_INET, ip, &addr) != 1 ||
         !valid_mac(mac)) {
@@ -1291,61 +116,77 @@ static void handle_start(
         return;
     }
 
-    int lockfd = lock_payment_state();
+    /*
+     * Semua perubahan lifecycle memakai urutan lock yang sama:
+     * event queue -> payment state. Event queue tetap dikunci
+     * sampai TX_LOW mencapai READY atau proses gagal.
+     */
+    event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    if (event_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_lock_open_failed\"}\n");
+        goto out;
+    }
 
-    if (lockfd < 0) {
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_lock_failed\"}\n");
+        goto out;
+    }
+
+    /* Pastikan seluruh event terdahulu diproses sebelum START. */
+    if (flush_event_queue() < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"event_flush_failed\"}\n");
+        goto out;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"state_lock_failed\"}\n");
-        return;
+        goto out;
     }
-
-    PaymentState state;
 
     if (load_state(&state) < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"state_read_failed\"}\n");
-        unlock_payment_state(lockfd);
-        return;
+        goto out;
     }
 
     long long now = (long long)time(NULL);
-
     if (now <= 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"clock_error\"}\n");
-        unlock_payment_state(lockfd);
-        return;
+        goto out;
     }
 
-    int resumed = 0;
-
     /*
-     * COMMIT sudah dilakukan, tetapi autentikasi
-     * openNDS belum dikonfirmasi.
+     * COMMIT sudah dilakukan, tetapi autentikasi openNDS
+     * belum dikonfirmasi.
      */
     if (state.committed == 1) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"commit_pending\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+        goto out;
     }
 
     if (state.active) {
-
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
-
             snprintf(response, response_size,
                      "{\"success\":false,"
                      "\"error\":\"session_busy\"}\n");
-
-            unlock_payment_state(lockfd);
-            return;
+            goto out;
         }
 
         /* Jendela pemasukan koin sudah habis. */
@@ -1353,16 +194,11 @@ static void handle_start(
             snprintf(response, response_size,
                      "{\"success\":false,"
                      "\"error\":\"coin_window_expired\"}\n");
-
-            unlock_payment_state(lockfd);
-            return;
+            goto out;
         }
 
-        /* Perangkat sama: saldo tetap. */
         resumed = 1;
-
     } else {
-
         /*
          * Membuat sesi baru.
          * last_event_id sengaja tidak direset.
@@ -1377,20 +213,15 @@ static void handle_start(
         state.paid_amount = 0;
         state.committed_at = 0;
 
-        snprintf(state.owner_ip,
-                 sizeof(state.owner_ip), "%s", ip);
-
-        snprintf(state.owner_mac,
-                 sizeof(state.owner_mac), "%s", mac);
+        snprintf(state.owner_ip, sizeof(state.owner_ip), "%s", ip);
+        snprintf(state.owner_mac, sizeof(state.owner_mac), "%s", mac);
     }
 
     if (now > LLONG_MAX - coin_window_duration) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"clock_overflow\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+        goto out;
     }
 
     state.coin_deadline = now + coin_window_duration;
@@ -1399,20 +230,23 @@ static void handle_start(
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"state_save_failed\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+        goto out;
     }
 
-    unlock_payment_state(lockfd);
+    unlock_payment_state(state_lockfd);
+    state_lockfd = -1;
 
+    /*
+     * Event lock masih dipegang agar CANCEL/expiry/COMMIT dan
+     * pemrosesan event tidak dapat menyela start/recovery TX_LOW.
+     */
     if (resumed) {
         if (tx_low_restart_or_recover() < 0) {
             tx_low_control(TX_LOW_STOP);
             snprintf(response, response_size,
                      "{\"success\":false,"
                      "\"error\":\"tx_low_not_ready\"}\n");
-            return;
+            goto out;
         }
     } else {
         if (tx_low_control(TX_LOW_START) < 0) {
@@ -1420,7 +254,7 @@ static void handle_start(
             snprintf(response, response_size,
                      "{\"success\":false,"
                      "\"error\":\"tx_low_not_ready\"}\n");
-            return;
+            goto out;
         }
     }
 
@@ -1429,7 +263,7 @@ static void handle_start(
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"tx_low_not_ready\"}\n");
-        return;
+        goto out;
     }
 
     snprintf(response, response_size,
@@ -1442,7 +276,16 @@ static void handle_start(
              state.active,
              state.balance,
              state.coin_deadline);
+    result = 0;
 
+out:
+    if (state_lockfd >= 0)
+        unlock_payment_state(state_lockfd);
+    if (event_lockfd >= 0) {
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+    }
+    (void)result;
 }
 
 
