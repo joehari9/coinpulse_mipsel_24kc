@@ -1,0 +1,120 @@
+name: Integration Check and MIPS Build
+
+on:
+  push:
+    branches:
+      - test-statusd-integration
+  pull_request:
+    branches:
+      - test-statusd-integration
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
+  SDK_URL: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+
+jobs:
+  syntax-check:
+    name: Syntax checks (Shell, JavaScript, Lua, YAML)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shell syntax
+        run: sh -n theme_wifi_koin.sh
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check JavaScript syntax
+        run: node --check koin.js
+
+      - name: Install Lua 5.1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+
+      - name: Check Lua syntax
+        run: luac5.1 -p sse-server-paymentd.lua
+
+      - name: Check workflow YAML syntax
+        run: |
+          ruby -e 'require "yaml"; ARGV.each { |f| YAML.load_file(f, aliases: true); puts "YAML OK: #{f}" }' .github/workflows/*.yml
+
+  build-mips:
+    name: Compile OpenWrt MIPS binaries
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache OpenWrt SDK
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK_DIR }}
+          key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-integration-v1
+
+      - name: Download and extract SDK if needed
+        run: |
+          if [ ! -d "$SDK_DIR" ] || \
+             ! find "$SDK_DIR/staging_dir" -type f \
+             -name 'mipsel-openwrt-linux-musl-gcc' | grep -q .; then
+            echo "Downloading OpenWrt SDK..."
+            wget "$SDK_URL" -O sdk.tar.xz
+            tar -xf sdk.tar.xz
+            rm sdk.tar.xz
+          else
+            echo "OpenWrt SDK found in cache."
+          fi
+
+      - name: Compile all MIPS programs
+        run: |
+          set -eu
+          SDK="$PWD/$SDK_DIR"
+          export STAGING_DIR="$SDK/staging_dir"
+
+          CC=$(find "$SDK/staging_dir" -type f \
+            -name 'mipsel-openwrt-linux-musl-gcc' | head -n 1)
+
+          if [ -z "$CC" ]; then
+            echo "MIPS compiler not found."
+            exit 1
+          fi
+
+          mkdir -p dist
+
+          for source in koin paymentd socket-test tx_low statusd; do
+            echo "Compiling ${source}.c..."
+            "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
+              -o "dist/$source" "$source.c"
+          done
+
+          echo "OpenWrt target architecture:"
+          readelf -h dist/koin | grep -E 'Class:|Data:|Machine:'
+
+          for binary in dist/koin dist/paymentd dist/socket-test dist/tx_low dist/statusd; do
+            file "$binary"
+          done
+
+          {
+            echo "Target: OpenWrt 23.05.5"
+            echo "Architecture: ramips/mt7620, mipsel_24kc"
+            echo "Compiler: $("$CC" --version | head -n 1)"
+            echo "Commit: $GITHUB_SHA"
+            echo "Built files: koin, paymentd, socket-test, tx_low, statusd"
+          } > dist/BUILD-INFO.txt
+
+      - name: Upload MIPS binaries as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hotspot-koin-mini-mipsel-24kc
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
