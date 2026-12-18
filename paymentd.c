@@ -890,8 +890,9 @@ static int rotate_queue_locked(void)
 
 
 /*
- * Fungsi rotasi biasa.
- * Mengambil dan melepaskan LOCK_FILE sendiri.
+ * Flush antrean dari loop utama dengan event lock.
+ * flush_event_queue() dan process_pending() hanya boleh berjalan
+ * ketika pemanggil memegang LOCK_FILE.
  */
 static int rotate_queue(void)
 {
@@ -908,7 +909,7 @@ static int rotate_queue(void)
         return -1;
     }
 
-    int result = rotate_queue_locked();
+    int result = flush_event_queue();
 
     if (flock(lockfd, LOCK_UN) < 0)
         result = -1;
@@ -2483,23 +2484,9 @@ int main(void)
 
         serve_socket_once(socket_fd);
 
-        if (access(PENDING_FILE, F_OK) == 0) {
-            if (process_pending() < 0) {
-                fprintf(stderr,
-                        "Pemrosesan pending gagal, akan dicoba kembali.\n");
-            }
-        } else {
-            int rotated = rotate_queue();
-
-            if (rotated > 0) {
-                if (process_pending() < 0) {
-                    fprintf(stderr,
-                            "Pemrosesan pending gagal, akan dicoba kembali.\n");
-                }
-            } else if (rotated < 0) {
-                fprintf(stderr,
-                        "Rotasi antrean gagal, akan dicoba kembali.\n");
-            }
+        if (rotate_queue() < 0) {
+            fprintf(stderr,
+                    "Flush event queue gagal, akan dicoba kembali.\n");
         }
 
         sleep(1);
