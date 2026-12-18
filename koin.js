@@ -130,7 +130,7 @@
             return;
         }
 
-        if (active === 0 && (committed === 1 || committed === 2)) {
+        if (active === 0 && committed === 1) {
             window.koinSessionActive = false;
             stopCountdown();
             if (startPanel) startPanel.style.display = "none";
@@ -143,6 +143,20 @@
                 sessionInfo.style.display = "";
                 sessionInfo.textContent = "Pembayaran tersimpan. Tekan HUBUNGKAN INTERNET untuk melanjutkan.";
             }
+            return;
+        }
+
+        // committed=2 berarti autentikasi sudah pernah dikonfirmasi.
+        // Jika klien kembali ke portal setelah akses berakhir, sesi koin baru boleh dimulai.
+        if (active === 0 && committed === 2) {
+            window.koinSessionActive = false;
+            stopCountdown();
+            stopEvents();
+            if (sessionPanel) sessionPanel.style.display = "none";
+            if (startPanel) startPanel.style.display = "";
+            if (saldo) saldo.textContent = "0";
+            if (connectButton) connectButton.style.display = "none";
+            if (cancelButton) cancelButton.style.display = "none";
             return;
         }
 
