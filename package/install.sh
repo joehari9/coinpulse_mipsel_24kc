@@ -9,6 +9,30 @@ BIN_DIR="$PACKAGE_ROOT/usr/bin"
 INIT_DIR="$PACKAGE_ROOT/etc/init.d"
 ROOT_DIR="$PACKAGE_ROOT/root"
 
+# Replace each destination atomically so a running daemon never sees
+# its executable truncated by a direct cp into the live path.
+atomic_copy() {
+    source_file="$1"
+    destination="$2"
+    mode="$3"
+    destination_dir="${destination%/*}"
+    destination_name="${destination##*/}"
+    temporary="$destination_dir/.${destination_name}.new.$"
+
+    if ! cp "$source_file" "$temporary"; then
+        rm -f "$temporary"
+        return 1
+    fi
+    if ! chmod "$mode" "$temporary"; then
+        rm -f "$temporary"
+        return 1
+    fi
+    if ! mv -f "$temporary" "$destination"; then
+        rm -f "$temporary"
+        return 1
+    fi
+}
+
 [ "$(id -u)" = "0" ] || { echo "ERROR: jalankan sebagai root."; exit 1; }
 for name in koin paymentd socket-test tx_low statusd; do
     [ -x "$BIN_DIR/$name" ] || { echo "ERROR: binary tidak ditemukan/executable: $BIN_DIR/$name"; exit 1; }
@@ -28,15 +52,12 @@ done
 if [ -e /root/sse-server-paymentd.lua ]; then cp -p /root/sse-server-paymentd.lua "$BACKUP_DIR/sse-server-paymentd.lua"; fi
 
 for name in koin paymentd socket-test tx_low statusd; do
-    cp "$BIN_DIR/$name" "/usr/bin/$name"
-    chmod 0755 "/usr/bin/$name"
+    atomic_copy "$BIN_DIR/$name" "/usr/bin/$name" 0755
 done
 for name in statusd sse-paymentd paymentd; do
-    cp "$INIT_DIR/$name" "/etc/init.d/$name"
-    chmod 0755 "/etc/init.d/$name"
+    atomic_copy "$INIT_DIR/$name" "/etc/init.d/$name" 0755
 done
-cp "$ROOT_DIR/sse-server-paymentd.lua" /root/sse-server-paymentd.lua
-chmod 0644 /root/sse-server-paymentd.lua
+atomic_copy "$ROOT_DIR/sse-server-paymentd.lua" /root/sse-server-paymentd.lua 0644
 mkdir -p /root/sse-webroot
 
 echo "Instalasi file selesai."
