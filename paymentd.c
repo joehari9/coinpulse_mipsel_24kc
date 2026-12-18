@@ -199,6 +199,22 @@ static int tx_low_control(const char *command)
 
     return 0;
 }
+/*
+ * STOP yang gagal tidak boleh dianggap sebagai penghentian aman.
+ * Catat konteksnya agar kegagalan worker TX_LOW mudah ditelusuri.
+ */
+static int tx_low_stop_checked(const char *context)
+{
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        fprintf(stderr,
+                "CRITICAL: TX_LOW STOP gagal pada %s; "
+                "periksa kondisi TXD dan worker secara manual.\n",
+                context);
+        return -1;
+    }
+    return 0;
+}
+
 static int tx_low_wait_ready(void)
 {
     int attempt;
@@ -272,7 +288,7 @@ static int tx_low_restart_or_recover(void)
     if (tx_low_wait_ready() < 0) {
         fprintf(stderr,
                 "TX_LOW: READY gagal setelah pemulihan.\n");
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("pemulihan setelah READY gagal");
         return -1;
     }
 
@@ -1179,7 +1195,7 @@ static int process_pending(void)
             fprintf(stderr,
                     "Event: TX_LOW tidak mencapai READY setelah kredit koin.\n");
 
-            tx_low_control(TX_LOW_STOP);
+            tx_low_stop_checked("pemrosesan event koin");
             result = -1;
         }
     }
@@ -1379,20 +1395,20 @@ static void handle_start(
     /* Event lock mencegah CANCEL/COMMIT/expiry menyela START TX_LOW. */
     if (resumed) {
         if (tx_low_restart_or_recover() < 0) {
-            tx_low_control(TX_LOW_STOP);
+            tx_low_stop_checked("START sesi yang dilanjutkan");
             snprintf(response, response_size,
                      "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
             goto out;
         }
     } else if (tx_low_control(TX_LOW_START) < 0) {
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("START gagal atau READY tidak tercapai");
         snprintf(response, response_size,
                  "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
         goto out;
     }
 
     if (tx_low_wait_ready() < 0) {
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("START gagal atau READY tidak tercapai");
         snprintf(response, response_size,
                  "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
         goto out;
@@ -1911,7 +1927,7 @@ static int recover_tx_low(void)
     if (tx_low_wait_ready() < 0) {
         fprintf(stderr,
                 "Recovery: TX_LOW gagal mencapai READY.\n");
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("pemulihan setelah READY gagal");
         return -1;
     }
 
@@ -2481,11 +2497,18 @@ int main(void)
         sleep(1);
     }
 
-    tx_low_control(TX_LOW_STOP);
+    int stop_result = tx_low_stop_checked("shutdown paymentd");
     close(socket_fd);
     unlink(SOCKET_FILE);
 
-    printf("Paymentd berhenti.\n");
+    if (stop_result < 0) {
+        fprintf(stderr,
+                "Paymentd keluar dengan status gagal karena TX_LOW "
+                "belum mengonfirmasi STOP.\\n");
+        return 1;
+    }
+
+    printf("Paymentd berhenti.\\n");
     return 0;
     
 }
