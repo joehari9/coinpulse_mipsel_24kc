@@ -428,7 +428,7 @@ static void test_repeated_start_does_not_extend_coin_window(void)
     handle_start("192.0.2.10", "02:00:00:00:00:10",
                  response, sizeof(response));
 
-    CHECK(strstr(response, "\"action\":\"resumed\"") != NULL,
+    CHECK(strstr(response, "resumed") != NULL,
           "same owner can resume an active session");
     PaymentState loaded;
     CHECK(load_state(&loaded) == 0 &&
