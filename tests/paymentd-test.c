@@ -176,11 +176,11 @@ static void test_balance_invariant(void)
     long long now = (long long)time(NULL);
     char invalid_state[512];
     snprintf(invalid_state, sizeof(invalid_state),
-             "{\\"active\\":1,\\"balance\\":750,\\"last_event_id\\":0,"
-             "\\"started_at\\":%lld,\\"expires_at\\":0,"
-             "\\"coin_deadline\\":%lld,\\"owner_ip\\":\\"192.0.2.10\\","
-             "\\"owner_mac\\":\\"02:00:00:00:00:10\\","
-             "\\"committed\\":0,\\"paid_amount\\":0,\\"committed_at\\":0}\\n",
+             "{\"active\":1,\"balance\":750,\"last_event_id\":0,"
+             "\"started_at\":%lld,\"expires_at\":0,"
+             "\"coin_deadline\":%lld,\"owner_ip\":\"192.0.2.10\","
+             "\"owner_mac\":\"02:00:00:00:00:10\","
+             "\"committed\":0,\"paid_amount\":0,\"committed_at\":0}\n",
              now - 10, now + 50);
     write_text(STATE_FILE, invalid_state);
     CHECK(load_state(&loaded) < 0,
