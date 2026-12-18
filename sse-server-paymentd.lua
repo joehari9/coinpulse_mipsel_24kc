@@ -75,10 +75,12 @@ local function signature(data)
     return data
 end
 
-local function send_status(c, data)
+-- SSE hanya memberi tahu bahwa status berubah.
+-- Detail saldo dan identitas hanya diambil melalui AJAX STATUS yang tervalidasi.
+local function send_status(c)
     return queue(c,
         "event: status\n" ..
-        "data: " .. data .. "\n\n"
+        'data: {"changed":true}\n\n'
     )
 end
 
@@ -111,7 +113,7 @@ local function process_headers(c)
         local data = read_paymentd()
         if data then
             c.last_signature = signature(data)
-            send_status(c, data)
+            send_status(c)
         end
 
         print("CLIENT SSE TERHUBUNG")
@@ -139,6 +141,16 @@ local function process_headers(c)
 end
 
 local function read_client(c)
+    if c.stage == "sse" then
+        -- EventSource normalnya tidak mengirim body. receive(1) dipakai
+        -- hanya untuk mendeteksi FIN/close dari browser dengan cepat.
+        local data, err = c.sock:receive(1)
+        if err == "closed" then
+            remove_client(c, "klien SSE menutup koneksi")
+        end
+        return
+    end
+
     if c.stage ~= "headers" then return end
 
     local data, err, partial = c.sock:receive(4096)
@@ -259,7 +271,7 @@ while true do
                     if c.stage == "sse"
                         and c.last_signature ~= sig then
                         c.last_signature = sig
-                        send_status(c, data)
+                        send_status(c)
                     end
                 end
             end
