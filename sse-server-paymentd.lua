@@ -1,0 +1,286 @@
+local socket = require("socket")
+local unix = require("socket.unix")
+io.stdout:setvbuf("no")
+
+local HOST = "10.10.10.1"
+local PORT = 8080
+local PAYMENTD_SOCKET = "/tmp/paymentd.sock"
+
+local clients = {}
+local server, err = socket.bind(HOST, PORT)
+
+if not server then
+    print("GAGAL BIND:", err)
+    os.exit(1)
+end
+
+server:settimeout(0)
+
+local function remove_client(c, reason)
+    if clients[c.sock] then
+        clients[c.sock] = nil
+        c.sock:close()
+        print("CLIENT TERPUTUS:", reason or "unknown")
+    end
+end
+
+local function queue(c, data)
+    if #c.out + #data > 8192 then
+        remove_client(c, "output queue penuh")
+        return false
+    end
+
+    c.out = c.out .. data
+    return true
+end
+
+-- Membaca STATUS langsung dari paymentd.
+-- Tidak menjalankan START, COMMIT, ACK, atau CANCEL.
+local function read_paymentd()
+    local c, err = unix()
+
+    if not c then
+        return nil, err
+    end
+
+    c:settimeout(1)
+
+    local ok, ce = c:connect(PAYMENTD_SOCKET)
+    if not ok then
+        c:close()
+        return nil, ce
+    end
+
+    local sent, se = c:send("STATUS\n")
+    if not sent then
+        c:close()
+        return nil, se
+    end
+
+    local response, re = c:receive("*l")
+    c:close()
+
+    if not response then
+        return nil, re
+    end
+
+    if not response:match('^%s*{"success":true') then
+        return nil, "respons STATUS tidak valid"
+    end
+
+    return response
+end
+
+local function signature(data)
+    return data
+end
+
+local function send_status(c, data)
+    return queue(c,
+        "event: status\n" ..
+        "data: " .. data .. "\n\n"
+    )
+end
+
+local function process_headers(c)
+    local finish = c.input:find("\r\n\r\n", 1, true)
+        or c.input:find("\n\n", 1, true)
+
+    if not finish then
+        if #c.input > 8192 then
+            remove_client(c, "header terlalu besar")
+        end
+        return
+    end
+
+    local request = c.input:match("^([^\r\n]+)")
+    c.input = ""
+
+    if request and request:match("^GET%s+/events[%s?]") then
+        c.stage = "sse"
+
+        queue(c,
+            "HTTP/1.1 200 OK\r\n" ..
+            "Content-Type: text/event-stream\r\n" ..
+            "Cache-Control: no-cache\r\n" ..
+            "Connection: keep-alive\r\n" ..
+            "Access-Control-Allow-Origin: *\r\n" ..
+            "X-Accel-Buffering: no\r\n\r\n"
+        )
+
+        local data = read_paymentd()
+        if data then
+            c.last_signature = signature(data)
+            send_status(c, data)
+        end
+
+        print("CLIENT SSE TERHUBUNG")
+
+    elseif request and request:match("^GET%s+/health[%s?]") then
+        local body = '{"success":true,"server":"lua-sse-paymentd"}'
+
+        c.stage = "closing"
+        queue(c,
+            "HTTP/1.1 200 OK\r\n" ..
+            "Content-Type: application/json\r\n" ..
+            "Content-Length: " .. #body .. "\r\n" ..
+            "Connection: close\r\n\r\n" .. body
+        )
+    else
+        local body = "Not Found"
+
+        c.stage = "closing"
+        queue(c,
+            "HTTP/1.1 404 Not Found\r\n" ..
+            "Content-Length: " .. #body .. "\r\n" ..
+            "Connection: close\r\n\r\n" .. body
+        )
+    end
+end
+
+local function read_client(c)
+    if c.stage ~= "headers" then return end
+
+    local data, err, partial = c.sock:receive(4096)
+    local chunk = data or partial
+
+    if chunk and #chunk > 0 then
+        c.input = c.input .. chunk
+
+        if #c.input > 8192 then
+            remove_client(c, "header terlalu besar")
+            return
+        end
+
+        process_headers(c)
+    end
+
+    if err == "closed" then
+        remove_client(c, "klien menutup saat header")
+    end
+end
+
+local function write_client(c)
+    if #c.out == 0 then return end
+
+    local last, err, partial = c.sock:send(c.out, c.sent)
+
+    if last then
+        c.sent = last + 1
+    elseif err == "timeout" then
+        if partial and partial >= c.sent then
+            c.sent = partial + 1
+        end
+    else
+        remove_client(c, "send error: " .. tostring(err))
+        return
+    end
+
+    if c.sent > #c.out then
+        c.out = ""
+        c.sent = 1
+
+        if c.stage == "closing" then
+            remove_client(c, "respons selesai")
+        end
+    end
+end
+
+print("SSE PAYMENTD LISTEN:", HOST, PORT)
+
+local last_heartbeat = socket.gettime()
+local next_poll = socket.gettime()
+local polling_active = false
+
+while true do
+    local readable = {server}
+    local writable = {}
+
+    for sock, c in pairs(clients) do
+        readable[#readable + 1] = sock
+
+        if #c.out > 0 then
+            writable[#writable + 1] = sock
+        end
+    end
+
+    local r, w = socket.select(readable, writable, 0.1)
+
+    for _, sock in ipairs(r) do
+        if sock == server then
+            local client = server:accept()
+
+            if client then
+                client:settimeout(0)
+
+                clients[client] = {
+                    sock = client,
+                    input = "",
+                    out = "",
+                    sent = 1,
+                    stage = "headers"
+                }
+            end
+        else
+            local c = clients[sock]
+            if c then read_client(c) end
+        end
+    end
+
+    for _, sock in ipairs(w) do
+        local c = clients[sock]
+        if c then write_client(c) end
+    end
+
+    local now = socket.gettime()
+    local count = 0
+
+    for _, c in pairs(clients) do
+        if c.stage == "sse" then
+            count = count + 1
+        end
+    end
+
+    if count > 0 then
+        if not polling_active then
+            print("POLLING PAYMENTD AKTIF")
+            polling_active = true
+        end
+
+        if now >= next_poll then
+            next_poll = now + 0.5
+
+            local data, err = read_paymentd()
+
+            if data then
+                local sig = signature(data)
+
+                for _, c in pairs(clients) do
+                    if c.stage == "sse"
+                        and c.last_signature ~= sig then
+                        c.last_signature = sig
+                        send_status(c, data)
+                    end
+                end
+            end
+        end
+
+        if now - last_heartbeat >= 15 then
+            last_heartbeat = now
+
+            for _, c in pairs(clients) do
+                if c.stage == "sse" then
+                    queue(c, ": heartbeat\n\n")
+                end
+            end
+        end
+    else
+        if polling_active then
+            print("POLLING PAYMENTD BERHENTI")
+            polling_active = false
+        end
+
+        next_poll = now
+        last_heartbeat = now
+    end
+end

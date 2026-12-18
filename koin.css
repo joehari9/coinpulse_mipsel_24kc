@@ -1,0 +1,174 @@
+/* HOTSPOT KOIN - MODERN LIGHT THEME */
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    background: #F1F5FA;
+    color: #172B4D;
+    font-family: Arial, sans-serif;
+    margin: 0;
+    padding: 12px;
+}
+
+.offset {
+    background: transparent;
+    max-width: 460px;
+    min-width: 0;
+    margin: 22px auto;
+    padding: 5px;
+}
+
+.insert {
+    background: #FFFFFF;
+    border: 1px solid #E3EAF3;
+    border-radius: 20px;
+    box-shadow: 0 6px 24px rgba(23, 43, 77, 0.09);
+    max-width: 100%;
+    min-width: 0;
+    padding: 26px 20px;
+}
+
+h2 {
+    color: #17365D;
+    text-align: center;
+    font-size: 24px;
+    line-height: 1.35;
+    margin: 8px 0 20px;
+}
+
+h3 {
+    color: #1677D2;
+    text-align: center;
+    font-size: 23px;
+    line-height: 1.4;
+    margin: 18px 0;
+}
+
+p {
+    color: #64748B;
+    line-height: 1.65;
+    text-align: center;
+    font-size: 15px;
+    margin: 13px 0;
+}
+
+form {
+    margin: 18px 0 8px;
+}
+
+input[type="submit"],
+input[type="button"] {
+    display: block;
+    width: 100%;
+    min-height: 50px;
+    border: 0;
+    border-radius: 13px;
+    background: #1677D2;
+    color: #FFFFFF;
+    font-size: 16px;
+    font-weight: bold;
+    padding: 13px;
+    cursor: pointer;
+    box-shadow: 0 3px 8px rgba(22, 119, 210, 0.18);
+}
+
+input[type="submit"]:active,
+input[type="button"]:active {
+    background: #125FA8;
+}
+
+/* Tombol perbarui saldo */
+#refreshForm input[type="submit"] {
+    background: #EAF3FF;
+    color: #1765B5;
+    border: 1px solid #D4E6FA;
+    box-shadow: none;
+}
+
+/* Tombol pembayaran */
+#payForm input[type="submit"] {
+    background: #1677D2;
+    color: #FFFFFF;
+}
+
+/* Hitung mundur */
+#countdown {
+    display: inline-block;
+    background: #FFF3DB;
+    color: #A65B00;
+    border-radius: 7px;
+    padding: 3px 9px;
+    font-weight: bold;
+}
+
+@media screen and (max-width: 380px) {
+    .offset {
+        margin: 8px auto;
+        padding: 2px;
+    }
+
+    .insert {
+        padding: 20px 15px;
+        border-radius: 16px;
+    }
+
+    h2 {
+        font-size: 21px;
+    }
+
+    h3 {
+        font-size: 20px;
+    }
+}
+
+/* LOADER TOMBOL MASUKKAN KOIN */
+.koin-spinner {
+    display: inline-block;
+    width: 18px;
+    height: 18px;
+    border: 3px solid #D4E6FA;
+    border-top-color: #1677D2;
+    border-radius: 50%;
+    animation: koin-putar 0.8s linear infinite;
+    vertical-align: middle;
+    margin-right: 7px;
+}
+
+@keyframes koin-putar {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+input[type="submit"]:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}
+
+/* TOMBOL BATALKAN SESI */
+#cancelButton {
+    display: block;
+    width: 100%;
+    min-height: 50px;
+    margin: 10px 0 8px;
+    padding: 13px;
+    border: 0;
+    border-radius: 13px;
+    background: #D93636;
+    color: #FFFFFF;
+    font-size: 16px;
+    font-weight: bold;
+    cursor: pointer;
+    box-shadow: 0 3px 8px rgba(217, 54, 54, 0.18);
+}
+
+#cancelButton:active {
+    background: #B82D2D;
+}
+
+#cancelButton:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
