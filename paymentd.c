@@ -44,14 +44,17 @@
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
 #endif
 #define MAX_DURATION 86400
+#ifndef TX_LOW_BIN
+#define TX_LOW_BIN     "/usr/bin/tx_low"
+#endif
 #ifndef TX_LOW_START
-#define TX_LOW_START   "/root/tx_low >/dev/null 2>&1 &"
+#define TX_LOW_START   TX_LOW_BIN " >/dev/null 2>&1 &"
 #endif
 #ifndef TX_LOW_RESTART
-#define TX_LOW_RESTART "/root/tx_low --restart >/dev/null 2>&1"
+#define TX_LOW_RESTART TX_LOW_BIN " --restart >/dev/null 2>&1"
 #endif
 #ifndef TX_LOW_STOP
-#define TX_LOW_STOP    "/root/tx_low --stop >/dev/null 2>&1"
+#define TX_LOW_STOP    TX_LOW_BIN " --stop >/dev/null 2>&1"
 #endif
 
 typedef struct {
@@ -246,7 +249,7 @@ static int tx_low_wait_ready(void)
     int attempt;
 
     for (attempt = 0; attempt < 20; attempt++) {
-        int result = system("/root/tx_low --status >/dev/null 2>&1");
+        int result = system(TX_LOW_BIN " --status >/dev/null 2>&1");
 
         if (result == 0)
             return 0;
@@ -276,7 +279,7 @@ static int tx_low_start_for_deadline(long long deadline)
         return -1;
 
     len = snprintf(command, sizeof(command),
-                   "/root/tx_low --start-for %lld >/dev/null 2>&1 &",
+                   TX_LOW_BIN " --start-for %lld >/dev/null 2>&1 &",
                    remaining);
     if (len < 0 || (size_t)len >= sizeof(command))
         return -1;
@@ -1282,7 +1285,7 @@ static int process_pending(void)
             state.coin_deadline > (long long)time(NULL)) {
 
             int worker_ready =
-                (system("/root/tx_low --status >/dev/null 2>&1") == 0);
+                (system(TX_LOW_BIN " --status >/dev/null 2>&1") == 0);
 
             if (!tx_low_reconciled_valid ||
                 tx_low_reconciled_event_id != state.last_event_id ||
@@ -2053,7 +2056,7 @@ static int recover_tx_low(void)
     }
 
     snprintf(command, sizeof(command),
-             "/root/tx_low --start-for %d >/dev/null 2>&1 &",
+             TX_LOW_BIN " --start-for %d >/dev/null 2>&1 &",
              (int)remaining);
     if (tx_low_control(command) < 0) {
         fprintf(stderr, "Recovery: gagal menjalankan TX_LOW.\n");
@@ -2119,7 +2122,7 @@ static int ensure_active_tx_low(void)
     }
 
     worker_ready =
-        (system("/root/tx_low --status >/dev/null 2>&1") == 0);
+        (system(TX_LOW_BIN " --status >/dev/null 2>&1") == 0);
     worker_markers =
         (access("/var/run/tx_low.pid", F_OK) == 0 ||
          access("/var/run/tx_low.ready", F_OK) == 0);
