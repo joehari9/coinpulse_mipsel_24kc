@@ -1969,6 +1969,97 @@ static int recover_tx_low(void)
     return 0;
 }
 
+/*
+ * Pemeriksaan berkala worker TX_LOW.
+ * Memakai urutan lock event -> state yang sama dengan START/COMMIT/CANCEL.
+ */
+static int ensure_active_tx_low(void)
+{
+    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int state_lockfd;
+    int result = 0;
+    int worker_ready;
+    int worker_markers;
+    PaymentState state;
+    long long now;
+
+    if (event_lockfd < 0)
+        return -1;
+
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        close(event_lockfd);
+        return -1;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
+        result = -1;
+        goto out;
+    }
+
+    if (load_state(&state) < 0) {
+        unlock_payment_state(state_lockfd);
+        result = -1;
+        goto out;
+    }
+
+    now = (long long)time(NULL);
+    unlock_payment_state(state_lockfd);
+
+    if (now <= 0) {
+        result = -1;
+        goto out;
+    }
+
+    worker_ready =
+        (system("/root/tx_low --status >/dev/null 2>&1") == 0);
+    worker_markers =
+        (access("/var/run/tx_low.pid", F_OK) == 0 ||
+         access("/var/run/tx_low.ready", F_OK) == 0);
+
+    if (state.active == 1 && state.committed == 0 &&
+        state.coin_deadline > now) {
+
+        if (!tx_low_reconciled_valid ||
+            tx_low_reconciled_event_id != state.last_event_id ||
+            !worker_ready) {
+
+            if (tx_low_stop_checked(
+                    "pemeriksaan berkala worker TX_LOW") < 0) {
+                result = -1;
+            } else if (tx_low_start_for_deadline(
+                           state.coin_deadline) < 0) {
+                fprintf(stderr,
+                        "Health check: TX_LOW gagal dipulihkan sampai READY.\n");
+                tx_low_stop_checked(
+                    "cleanup health check TX_LOW gagal");
+                result = -1;
+            } else {
+                tx_low_reconciled_event_id = state.last_event_id;
+                tx_low_reconciled_valid = 1;
+            }
+        }
+    } else {
+        if (worker_ready || worker_markers) {
+            if (tx_low_stop_checked(
+                    "memastikan TX_LOW berhenti tanpa sesi aktif") < 0)
+                result = -1;
+        }
+
+        if (result == 0) {
+            tx_low_reconciled_event_id = state.last_event_id;
+            tx_low_reconciled_valid = 1;
+        }
+    }
+
+out:
+    flock(event_lockfd, LOCK_UN);
+    close(event_lockfd);
+    return result;
+}
+
 
 static void handle_commit(
     const char *ip,
@@ -2505,6 +2596,11 @@ int main(void)
 
     while (running) {
         expire_payment_session();
+
+        if (ensure_active_tx_low() < 0) {
+            fprintf(stderr,
+                    "Health check: TX_LOW belum dapat dipastikan aman.\n");
+        }
 
         serve_socket_once(socket_fd);
 
