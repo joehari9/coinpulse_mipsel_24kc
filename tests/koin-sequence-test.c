@@ -15,10 +15,10 @@ static int failures;
 
 #define CHECK(condition, message) do { \
     if (!(condition)) { \
-        fprintf(stderr, "FAIL: %s (line %d)\\n", message, __LINE__); \
+        fprintf(stderr, "FAIL: %s (line %d)\n", message, __LINE__); \
         failures++; \
     } else { \
-        printf("PASS: %s\\n", message); \
+        printf("PASS: %s\n", message); \
     } \
 } while (0)
 
@@ -54,13 +54,13 @@ int main(void)
              "test-runtime/koin-sequence.txt");
     mkdir("test-runtime", 0700);
 
-    expect_sequence(&cfg, "123\\n", 0, 123,
+    expect_sequence(&cfg, "123\n", 0, 123,
                     "single valid event ID is accepted");
-    expect_sequence(&cfg, "123 \\n\\t", 0, 123,
+    expect_sequence(&cfg, "123 \n\t", 0, 123,
                     "trailing whitespace is accepted");
-    expect_sequence(&cfg, "123\\n456\\n", -1, 0,
+    expect_sequence(&cfg, "123\n456\n", -1, 0,
                     "a second numeric record is rejected");
-    expect_sequence(&cfg, "123xyz\\n", -1, 0,
+    expect_sequence(&cfg, "123xyz\n", -1, 0,
                     "non-whitespace suffix is rejected");
     expect_sequence(&cfg, "", -1, 0,
                     "empty sequence file is rejected");
@@ -73,9 +73,9 @@ int main(void)
 
     unlink(cfg.seq_file);
     if (failures) {
-        fprintf(stderr, "%d sequence test(s) failed.\\n", failures);
+        fprintf(stderr, "%d sequence test(s) failed.\n", failures);
         return 1;
     }
-    printf("All sequence tests passed.\\n");
+    printf("All sequence tests passed.\n");
     return 0;
 }
