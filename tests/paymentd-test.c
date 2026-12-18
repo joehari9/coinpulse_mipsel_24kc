@@ -1,0 +1,315 @@
+/*
+ * Isolated host-side tests for paymentd persistence and event recovery.
+ * No router paths, serial hardware, or live payment service are used.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <time.h>
+#include <sys/stat.h>
+
+static int test_worker_ready;
+static int test_fail_rename;
+static int test_fail_pending_unlink;
+
+static int paymentd_test_system(const char *command);
+static int paymentd_test_rename(const char *oldpath, const char *newpath);
+static int paymentd_test_unlink(const char *path);
+
+#define SOCKET_FILE "test-runtime/payment-control.sock"
+#define BAD_FILE "test-runtime/coin-events.bad"
+#define EVENT_FILE "test-runtime/coin-events.log"
+#define PENDING_FILE "test-runtime/coin-events.pending"
+#define LOCK_FILE "test-runtime/coin-events.lock"
+#define STATE_FILE "test-runtime/payment-session.json"
+#define STATE_LOCK_FILE "test-runtime/payment-state.lock"
+#define CONFIG_FILE "test-runtime/koin.conf"
+#define TX_LOW_START "fake-tx-low-start"
+#define TX_LOW_RESTART "fake-tx-low-restart"
+#define TX_LOW_STOP "fake-tx-low-stop"
+#define system paymentd_test_system
+#define rename paymentd_test_rename
+#define unlink paymentd_test_unlink
+#define main paymentd_daemon_main
+#include "../paymentd.c"
+#undef main
+#undef unlink
+#undef rename
+#undef system
+
+static int failures;
+
+#define CHECK(condition, message) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "FAIL: %s (line %d)\n", message, __LINE__); \
+        failures++; \
+    } else { \
+        printf("PASS: %s\n", message); \
+    } \
+} while (0)
+
+static int paymentd_test_system(const char *command)
+{
+    if (strstr(command, "--status"))
+        return test_worker_ready ? 0 : 256;
+
+    if (strstr(command, "--stop") ||
+        strcmp(command, TX_LOW_STOP) == 0) {
+        test_worker_ready = 0;
+        return 0;
+    }
+
+    if (strstr(command, "--start-for") ||
+        strstr(command, "--restart") ||
+        strcmp(command, TX_LOW_START) == 0 ||
+        strcmp(command, TX_LOW_RESTART) == 0) {
+        test_worker_ready = 1;
+        return 0;
+    }
+
+    return 0;
+}
+
+static int paymentd_test_rename(const char *oldpath, const char *newpath)
+{
+    if (test_fail_rename) {
+        test_fail_rename = 0;
+        errno = EIO;
+        return -1;
+    }
+    return rename(oldpath, newpath);
+}
+
+static int paymentd_test_unlink(const char *path)
+{
+    if (test_fail_pending_unlink &&
+        strcmp(path, PENDING_FILE) == 0) {
+        test_fail_pending_unlink = 0;
+        errno = EACCES;
+        return -1;
+    }
+    return unlink(path);
+}
+
+static void remove_if_present(const char *path)
+{
+    if (unlink(path) < 0 && errno != ENOENT) {
+        perror(path);
+        exit(2);
+    }
+}
+
+static void reset_runtime(void)
+{
+    mkdir("test-runtime", 0700);
+    remove_if_present(BAD_FILE);
+    remove_if_present(EVENT_FILE);
+    remove_if_present(PENDING_FILE);
+    remove_if_present(STATE_FILE);
+    remove_if_present("test-runtime/payment-session.json.tmp");
+    remove_if_present(LOCK_FILE);
+    remove_if_present(STATE_LOCK_FILE);
+    test_worker_ready = 1;
+    test_fail_rename = 0;
+    test_fail_pending_unlink = 0;
+    tx_low_reconciled_event_id = 0;
+    tx_low_reconciled_valid = 0;
+    coin_window_duration = 60;
+}
+
+static void write_text(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp) {
+        perror(path);
+        exit(2);
+    }
+    if (fputs(text, fp) == EOF || fclose(fp) != 0) {
+        perror("write_text");
+        exit(2);
+    }
+}
+
+static int exists(const char *path)
+{
+    return access(path, F_OK) == 0;
+}
+
+static PaymentState active_fixture(void)
+{
+    PaymentState state;
+    long long now = (long long)time(NULL);
+    memset(&state, 0, sizeof(state));
+    state.active = 1;
+    state.started_at = now - 10;
+    state.coin_deadline = now + 50;
+    snprintf(state.owner_ip, sizeof(state.owner_ip), "192.0.2.10");
+    snprintf(state.owner_mac, sizeof(state.owner_mac), "02:00:00:00:00:10");
+    return state;
+}
+
+static void write_event(unsigned long long id, long long timestamp,
+                        long long nominal)
+{
+    char line[160];
+    snprintf(line, sizeof(line),
+             "{\"id\":%llu,\"time\":%lld,\"nominal\":%lld,\"pulsa\":1}\n",
+             id, timestamp, nominal);
+    write_text(PENDING_FILE, line);
+}
+
+static void test_balance_invariant(void)
+{
+    PaymentState state = active_fixture();
+    state.balance = 750;
+    CHECK(save_state(&state) < 0,
+          "state writer rejects balances outside Rp500 multiples");
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "state writer accepts a valid Rp500 balance");
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 && loaded.balance == 500,
+          "valid payment state survives save/load");
+}
+
+static void test_pending_replay_after_unlink_failure(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    CHECK(save_state(&state) == 0, "prepare active session for event replay");
+    write_event(1, now, 500);
+
+    test_fail_pending_unlink = 1;
+    CHECK(process_pending() < 0,
+          "pending unlink failure is reported after state is saved");
+    CHECK(exists(PENDING_FILE),
+          "pending file remains available after unlink failure");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "event credit is durably recorded before pending removal");
+
+    CHECK(process_pending() == 0,
+          "replayed pending event is safely consumed on retry");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "replay does not credit the same event twice");
+    CHECK(!exists(PENDING_FILE),
+          "pending file is removed after successful replay");
+}
+
+static void test_state_save_failure(void)
+{
+    long long now = (long long)time(NULL);
+    write_event(2, now, 500);
+    test_fail_rename = 1;
+
+    CHECK(process_pending() < 0,
+          "state rename failure stops pending processing");
+    CHECK(exists(PENDING_FILE),
+          "pending remains when state persistence fails");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "failed state save leaves previous durable state intact");
+
+    CHECK(process_pending() == 0,
+          "pending event succeeds after transient persistence failure");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 1000 && loaded.last_event_id == 2,
+          "retry credits the event exactly once");
+}
+
+static void test_invalid_denomination(void)
+{
+    long long now = (long long)time(NULL);
+    write_event(3, now, 750);
+    CHECK(process_pending() == 0,
+          "malformed denomination event is consumed without crashing");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 1000 && loaded.last_event_id == 3,
+          "non-Rp500 event is ignored without changing balance");
+}
+
+static void test_malformed_complete_event_is_held(void)
+{
+    write_text(PENDING_FILE, "{not-valid-json}\n");
+    CHECK(process_pending() < 0,
+          "malformed complete event causes a safe processing failure");
+    CHECK(exists(PENDING_FILE),
+          "malformed complete event is retained for inspection");
+    CHECK(!exists(BAD_FILE),
+          "complete malformed event is not silently quarantined");
+}
+
+static void test_incomplete_tail_quarantine(void)
+{
+    long long now = (long long)time(NULL);
+    char tail[160];
+    snprintf(tail, sizeof(tail),
+             "{\"id\":4,\"time\":%lld,\"nominal\":500",
+             now);
+    write_text(PENDING_FILE, tail);
+
+    CHECK(process_pending() == 0,
+          "incomplete final event tail is isolated without blocking queue");
+    CHECK(exists(BAD_FILE),
+          "incomplete final event tail is copied to quarantine");
+    CHECK(!exists(PENDING_FILE),
+          "pending queue is cleared after incomplete tail quarantine");
+
+    FILE *fp = fopen(BAD_FILE, "r");
+    char line[200] = {0};
+    int read_ok = fp && fgets(line, sizeof(line), fp) != NULL;
+    if (fp) fclose(fp);
+    CHECK(read_ok && strstr(line, "\"id\":4") != NULL,
+          "quarantine retains the original incomplete event data");
+}
+
+static void test_startup_recovery(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare persisted active session for daemon recovery");
+    test_worker_ready = 0;
+
+    CHECK(recover_tx_low() == 0,
+          "startup recovery reconstructs TX_LOW from persisted deadline");
+    CHECK(test_worker_ready,
+          "recovered TX_LOW worker reaches simulated READY");
+    CHECK(tx_low_reconciled_valid &&
+          tx_low_reconciled_event_id == state.last_event_id,
+          "recovery initializes the reconciliation marker");
+}
+
+int main(void)
+{
+    reset_runtime();
+    test_balance_invariant();
+
+    reset_runtime();
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0, "create baseline state for event tests");
+    test_pending_replay_after_unlink_failure();
+    test_state_save_failure();
+    test_invalid_denomination();
+    test_malformed_complete_event_is_held();
+    test_incomplete_tail_quarantine();
+
+    reset_runtime();
+    test_startup_recovery();
+
+    if (failures) {
+        fprintf(stderr, "\n%d test(s) failed.\n", failures);
+        return 1;
+    }
+
+    printf("\nAll paymentd host-side tests passed.\n");
+    return 0;
+}
