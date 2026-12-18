@@ -209,32 +209,7 @@ generate_splash_sequence() {
         return
     fi
 
-    # Pulihkan alur Continue jika portal dibuka ulang
-    if [ -z "$continue" ] && [ -z "$action" ] && payment_status && [ "$PAYMENT_COMMITTED" = "1" ] && is_positive_integer "$PAYMENT_PAID_AMOUNT"; then
-           PAYMENT_DURATION_MINUTES=$((PAYMENT_PAID_AMOUNT / 500 * 30))
-        continue="clicked"
-    fi
-
-    if [ "$continue" = "clicked" ]; then
-        if payment_status &&
-           [ "$PAYMENT_COMMITTED" = "1" ] &&
-           is_positive_integer "$PAYMENT_PAID_AMOUNT"; then
-            PAYMENT_DURATION_MINUTES=$((PAYMENT_PAID_AMOUNT / 500 * 30))
-            echo '<h2>Pembayaran Berhasil</h2>'
-            echo "<p>Nominal pembayaran: Rp $PAYMENT_PAID_AMOUNT</p>"
-            echo "<p>Durasi akses: $PAYMENT_DURATION_MINUTES menit</p>"
-            echo '<p>Tekan Continue untuk mengaktifkan internet.</p>'
-            echo '<form action="/opennds_preauth/" method="get">'
-            echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-            echo '<input type="hidden" name="landing" value="yes">'
-            echo '<input type="submit" value="Continue">'
-            echo '</form>'
-        else
-            echo '<h2>Pembayaran belum terkonfirmasi.</h2>'
-        fi
-        page_footer
-        return
-    fi
+    # Permintaan landing=yes ditangani langsung oleh libopennds melalui landing_page().
     # Halaman pertama: belum membuat sesi
     if [ -z "$action" ]; then
         echo '<div id="startPanel">'
@@ -259,7 +234,6 @@ generate_splash_sequence() {
         echo '</form>'
         echo "<form id=\"payForm\" action=\"/opennds_preauth/\" method=\"get\" style=\"display:none\">"
         echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-        echo '<input type="hidden" name="continue" value="clicked">'
         echo '<input type="hidden" name="landing" value="yes">'
         echo '<input type="submit" value="MASUK INTERNET">'
         echo '</form>'
@@ -301,19 +275,14 @@ generate_splash_sequence() {
                         if [ "$PAYMENT_DURATION_MINUTES" -le 0 ]; then
                             PAYMENT_ERROR="Durasi pembayaran tidak valid."
                         else
-                            echo '<h2>Pembayaran Berhasil</h2>'
-                            echo "<p>Nominal pembayaran: Rp $PAYMENT_PAID_AMOUNT</p>"
-                            echo "<p>Durasi akses: $PAYMENT_DURATION_MINUTES menit</p>"
-                            echo '<form action="/opennds_preauth/" method="get">'
+                            # Fallback tanpa AJAX: langsung minta landing/authentication.
+                            echo '<form id="paymentLandingForm" action="/opennds_preauth/" method="get">'
                             echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-                            echo '<input type="hidden" name="continue" value="clicked">'
-                            echo '<input type="submit" value="Continue">'
+                            echo '<input type="hidden" name="landing" value="yes">'
                             echo '</form>'
+                            echo '<script>document.getElementById("paymentLandingForm").submit();</script>'
         page_footer
                             return
-                        fi
-                        ;;
-                esac
             else
                 PAYMENT_ERROR="Pembayaran gagal. Periksa saldo dan coba lagi."
             fi
@@ -370,7 +339,6 @@ generate_splash_sequence() {
     # Form MASUK INTERNET dikirim setelah AJAX COMMIT berhasil.
     echo "<form id=\"payForm\" action=\"/opennds_preauth/\" method=\"get\" style=\"display:none\">"
     echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-    echo '<input type="hidden" name="continue" value="clicked">'
     echo '<input type="hidden" name="landing" value="yes">'
     echo '<input type="submit" value="MASUK INTERNET">'
     echo '</form>'
