@@ -1,501 +1,350 @@
-// AJAX START SESI KOIN
-document.addEventListener("DOMContentLoaded", function () {
-    var form = document.getElementById("startForm");
-    if (!form) return;
+/* WiFi Hotspot Koin - AJAX + SSE
+ * SSE hanya memberi notifikasi perubahan. Saldo/status tetap dibaca dari AJAX STATUS.
+ */
+(function () {
+    "use strict";
 
-    var fasInput = form.querySelector('input[name="fas"]');
-    var button = form.querySelector('input[type="submit"]');
-    var message = document.getElementById("startMessage");
-    var startPanel = document.getElementById("startPanel");
-    var sessionPanel = document.getElementById("sessionPanel");
-    var saldo = document.getElementById("saldo");
-    var payForm = document.getElementById("payForm");
+    function byId(id) {
+        return document.getElementById(id);
+    }
 
-    form.addEventListener("submit", function (event) {
-        event.preventDefault();
-
-        if (form.dataset.loading === "1") return;
-
-        if (!fasInput || !fasInput.value) {
-            if (message) message.textContent = "Data sesi tidak ditemukan.";
-            return;
-        }
-
-        form.dataset.loading = "1";
-
-        if (button) {
-            button.disabled = true;
-            button.value = "Memulai sesi...";
-        }
-
-        if (message) {
-            message.innerHTML =
-                '<span class="koin-spinner"></span> Menyiapkan sesi koin...';
-        }
+    function requestAction(action) {
+        var form = byId("refreshForm");
+        if (!form) return Promise.reject(new Error("Form status tidak tersedia."));
+        var fas = form.querySelector('input[name="fas"]');
+        if (!fas || !fas.value) return Promise.reject(new Error("Data FAS tidak tersedia."));
 
         var url = form.getAttribute("action") + "?fas=" +
-            encodeURIComponent(fasInput.value + ", action=start, ajax=1");
+            encodeURIComponent(fas.value + ", action=" + action + ", ajax=1");
 
-        fetch(url, {
+        return fetch(url, {
             method: "GET",
             credentials: "same-origin",
             cache: "no-store"
-        })
-        .then(function (response) {
-            return response.text().then(function (text) {
+        }).then(function (response) {
+            return response.text().then(function (body) {
                 var data;
-
                 try {
-                    data = JSON.parse(text);
+                    data = JSON.parse(body);
                 } catch (error) {
-                    throw new Error("Respons bukan JSON (HTTP " +
-                        response.status + ")");
+                    throw new Error("Respons server tidak valid (HTTP " + response.status + ").");
                 }
-
-                if (!response.ok) {
-                    throw new Error("HTTP " + response.status);
-                }
-
+                if (!response.ok) throw new Error("HTTP " + response.status);
                 return data;
             });
-        })
-        .then(function (data) {
-            if (!data || data.success !== true) {
-                if (data && data.error === "busy") {
-                    throw new Error("Sistem sedang digunakan pelanggan lain.");
-                }
-
-                throw new Error(
-                    data && data.error ? data.error : "Gagal memulai sesi."
-                );
-            }
-
-            var balance = Number(data.balance);
-            var active = Number(data.active);
-            var remaining = Number(data.remaining);
-
-            if (!Number.isFinite(balance) ||
-                active !== 1 ||
-                !Number.isFinite(remaining) ||
-                remaining < 0) {
-                throw new Error("Data sesi tidak valid.");
-            }
-
-            if (saldo) saldo.textContent = balance;
-
-            if (payForm) {
-                payForm.style.display =
-                    balance > 0 ? "" : "none";
-            }
-
-            if (startPanel) startPanel.style.display = "none";
-            if (sessionPanel) sessionPanel.style.display = "";
-
-            if (typeof window.syncKoinCountdown === "function") {
-                window.syncKoinCountdown(remaining);
-            }
-
-            if (typeof window.startKoinPolling === "function") {
-                window.startKoinPolling();
-            }
-        })
-        .catch(function (error) {
-            if (message) {
-                message.textContent = "Gagal memulai sesi: " + error.message;
-            }
-        })
-        .finally(function () {
-            form.dataset.loading = "0";
-
-            if (button) {
-                button.disabled = false;
-                button.value = "Mulai Masukkan Koin";
-            }
         });
-    });
-});
-
-// COUNTDOWN BERBASIS DEADLINE SERVER
-document.addEventListener("DOMContentLoaded", function () {
-    var el = document.getElementById("countdown");
-    if (!el) return;
-
-    var deadline = Number(el.getAttribute("data-deadline"));
-    var serverNow = Number(el.getAttribute("data-server-now"));
-    var browserStart = Date.now();
-    var countdownTimer = null;
-    var autoCancelTriggered = false;
-    window.koinPaymentInProgress = false;
-
-    function updateCountdown() {
-        var elapsed = Math.floor((Date.now() - browserStart) / 1000);
-        var remaining = Math.max(0, deadline - serverNow - elapsed);
-        el.textContent = remaining;
-        if (remaining > 0) autoCancelTriggered = false;
-        if (remaining === 0 && window.koinSessionActive &&
-            !window.koinPaymentInProgress &&
-            !autoCancelTriggered) {
-            autoCancelTriggered = true;
-            if (typeof window.cancelKoinSession === "function")
-                window.cancelKoinSession();
-        }
     }
 
-    window.syncKoinCountdown = function (remaining) {
-        if (remaining > 0) autoCancelTriggered = false;
-        serverNow = Math.floor(Date.now() / 1000);
-        deadline = serverNow + remaining;
-        browserStart = Date.now();
-        updateCountdown();
-    };
-
-    updateCountdown();
-    countdownTimer = setInterval(updateCountdown, 1000);
-    window.stopKoinCountdown = function () {
-        if (countdownTimer !== null) {
-            clearInterval(countdownTimer);
-            countdownTimer = null;
-        }
-    };
-});
-
-// AJAX STATUS MANUAL DAN SSE SALDO
-document.addEventListener("DOMContentLoaded", function () {
-    var form = document.getElementById("refreshForm");
-    if (!form) return;
-
-    var fasInput = form.querySelector('input[name="fas"]');
-    var button = form.querySelector('input[type="submit"]');
-    var saldo = document.getElementById("saldo");
-    var message = document.getElementById("ajaxMessage");
-    var payForm = document.getElementById("payForm");
-
-    var inFlight = false;
-    var pendingStatus = false;
     var eventSource = null;
+    var statusBusy = false;
+    var statusPending = false;
+    var countdownTimer = null;
+    var deadline = 0;
+    var serverNow = 0;
+    var browserStart = 0;
+    var cancelBusy = false;
+    var connectBusy = false;
+    window.koinPaymentInProgress = false;
+    window.koinSessionActive = false;
 
-    function startKoinEvents() {
-        if (eventSource || typeof EventSource === "undefined") return;
-
-        eventSource = new EventSource(
-            "http://" + window.location.hostname + ":8080/events"
-        );
-
-        // Server SSE mengirim event bernama "status".
-        // Event hanya pemicu; saldo tetap dibaca melalui AJAX STATUS.
-        eventSource.addEventListener("status", function () {
-            // Payload SSE sengaja tidak memuat saldo atau identitas.
-            // Ambil data terkini melalui AJAX STATUS.
-            if (window.koinPaymentInProgress) return;
-
-            if (inFlight) {
-                pendingStatus = true;
-            } else {
-                updateStatus(false);
-            }
-        });
-        // EventSource akan mencoba tersambung kembali secara otomatis.
+    function showMessage(id, text) {
+        var node = byId(id);
+        if (node) node.textContent = text || "";
     }
 
-    function stopKoinEvents() {
+    function stopEvents() {
         if (eventSource) {
             eventSource.close();
             eventSource = null;
         }
     }
 
-    function updateStatus(manual) {
-        if (inFlight) return;
+    function stopCountdown() {
+        if (countdownTimer !== null) {
+            window.clearInterval(countdownTimer);
+            countdownTimer = null;
+        }
+    }
 
-        if (!fasInput || !fasInput.value) {
-            if (manual && message) {
-                message.textContent = "Data sesi tidak ditemukan.";
+    function updateCountdown() {
+        var node = byId("countdown");
+        if (!node) {
+            stopCountdown();
+            return;
+        }
+        var elapsed = Math.floor((Date.now() - browserStart) / 1000);
+        var remaining = Math.max(0, deadline - serverNow - elapsed);
+        node.textContent = String(remaining);
+
+        if (remaining === 0 && window.koinSessionActive &&
+            !window.koinPaymentInProgress && !cancelBusy) {
+            cancelSession();
+        }
+    }
+
+    function syncCountdown(remaining) {
+        var node = byId("countdown");
+        if (!node) return;
+        remaining = Math.max(0, Number(remaining) || 0);
+        serverNow = Math.floor(Date.now() / 1000);
+        deadline = serverNow + remaining;
+        browserStart = Date.now();
+        updateCountdown();
+        if (countdownTimer === null) {
+            countdownTimer = window.setInterval(updateCountdown, 1000);
+        }
+    }
+
+    function renderStatus(data) {
+        var active = Number(data.active);
+        var balance = Number(data.balance);
+        var committed = Number(data.committed);
+        var paidAmount = Number(data.paid_amount);
+        var remaining = Number(data.remaining);
+
+        if (![active, balance, committed, paidAmount, remaining].every(Number.isFinite) ||
+            (active !== 0 && active !== 1) ||
+            (committed !== 0 && committed !== 1 && committed !== 2) ||
+            balance < 0 || paidAmount < 0 || remaining < 0) {
+            throw new Error("Data status pembayaran tidak valid.");
+        }
+
+        var startPanel = byId("startPanel");
+        var sessionPanel = byId("sessionPanel");
+        var saldo = byId("saldo");
+        var connectButton = byId("connectButton");
+        var cancelButton = byId("cancelButton");
+        var countdown = byId("countdown");
+        var sessionInfo = byId("sessionInfo");
+
+        if (active === 1 && committed === 0) {
+            window.koinSessionActive = true;
+            if (startPanel) startPanel.style.display = "none";
+            if (sessionPanel) sessionPanel.style.display = "";
+            if (saldo) saldo.textContent = String(balance);
+            if (connectButton) connectButton.style.display = balance > 0 ? "" : "none";
+            if (cancelButton) cancelButton.style.display = "";
+            if (countdown) countdown.parentNode.style.display = "";
+            if (sessionInfo) sessionInfo.style.display = "none";
+            syncCountdown(remaining);
+            return;
+        }
+
+        if (active === 0 && (committed === 1 || committed === 2)) {
+            window.koinSessionActive = false;
+            stopCountdown();
+            if (startPanel) startPanel.style.display = "none";
+            if (sessionPanel) sessionPanel.style.display = "";
+            if (saldo) saldo.textContent = String(paidAmount);
+            if (connectButton) connectButton.style.display = "";
+            if (cancelButton) cancelButton.style.display = "none";
+            if (countdown && countdown.parentNode) countdown.parentNode.style.display = "none";
+            if (sessionInfo) {
+                sessionInfo.style.display = "";
+                sessionInfo.textContent = "Pembayaran tersimpan. Tekan HUBUNGKAN INTERNET untuk melanjutkan.";
             }
             return;
         }
 
-        inFlight = true;
+        // Tidak ada sesi aktif/commit untuk klien ini.
+        window.koinSessionActive = false;
+        stopCountdown();
+        stopEvents();
+        if (sessionPanel) sessionPanel.style.display = "none";
+        if (startPanel) startPanel.style.display = "";
+        if (saldo) saldo.textContent = "0";
+        if (connectButton) connectButton.style.display = "none";
+        if (cancelButton) cancelButton.style.display = "none";
+        if (countdown) countdown.textContent = "0";
+    }
 
-        if (manual && button) {
-            button.disabled = true;
-            button.value = "Memperbarui...";
+    function updateStatus() {
+        if (statusBusy || window.koinPaymentInProgress) {
+            statusPending = true;
+            return;
         }
-
-        var url = form.getAttribute("action") + "?fas=" +
-            encodeURIComponent(fasInput.value + ", action=status, ajax=1");
-
-        fetch(url, {
-            method: "GET",
-            credentials: "same-origin",
-            cache: "no-store"
-        })
-        .then(function (response) {
-            return response.text().then(function (text) {
-                var data;
-
-                try {
-                    data = JSON.parse(text);
-                } catch (error) {
-                    throw new Error("Respons bukan JSON (HTTP " +
-                        response.status + ")");
+        statusBusy = true;
+        requestAction("status")
+            .then(function (data) {
+                if (!data || data.success !== true) {
+                    if (data && data.error === "owner_mismatch") {
+                        renderStatus({
+                            active: 0, balance: 0, remaining: 0,
+                            committed: 0, paid_amount: 0
+                        });
+                        return;
+                    }
+                    throw new Error(data && data.error ? data.error : "Status tidak tersedia.");
                 }
-
-                if (!response.ok) {
-                    throw new Error("HTTP " + response.status);
+                renderStatus(data);
+            })
+            .catch(function (error) {
+                showMessage("ajaxMessage", "Gagal membaca status: " + error.message);
+            })
+            .finally(function () {
+                statusBusy = false;
+                if (statusPending && !window.koinPaymentInProgress) {
+                    statusPending = false;
+                    updateStatus();
                 }
-
-                return data;
             });
-        })
-        .then(function (data) {
+    }
+
+    function startEvents() {
+        if (eventSource || typeof window.EventSource === "undefined") return;
+        eventSource = new EventSource(
+            "http://" + window.location.hostname + ":8080/events"
+        );
+        eventSource.addEventListener("status", function () {
             if (window.koinPaymentInProgress) return;
-            if (!data || data.success !== true) {
-                throw new Error(
-                    data && data.error ? data.error : "Status tidak valid"
-                );
-            }
-
-            var balance = Number(data.balance);
-            var active = Number(data.active);
-            var remaining = Number(data.remaining);
-
-            if (!Number.isFinite(balance) ||
-                !Number.isFinite(active) ||
-                !Number.isFinite(remaining)) {
-                throw new Error("Data saldo tidak valid");
-            }
-
-            if (saldo) saldo.textContent = balance;
-
-            if (payForm) {
-                payForm.style.display =
-                    active === 1 && balance > 0 ? "" : "none";
-            }
-
-            if (typeof window.syncKoinCountdown === "function") {
-                window.syncKoinCountdown(remaining);
-            }
-
-            if (manual && message) {
-                message.textContent = "Saldo berhasil diperbarui.";
-            }
-        })
-        .catch(function (error) {
-            if (message) {
-                message.textContent = "Gagal AJAX: " + error.message;
-            }
-        })
-        .finally(function () {
-            inFlight = false;
-
-            if (manual && button) {
-                button.disabled = false;
-                button.value = "Perbarui Saldo";
-            }
-
-            if (pendingStatus && !window.koinPaymentInProgress) {
-                pendingStatus = false;
-                updateStatus(false);
-            }
+            if (statusBusy) statusPending = true;
+            else updateStatus();
         });
     }
 
-    form.addEventListener("submit", function (event) {
-        event.preventDefault();
-        updateStatus(true);
-    });
-
-    window.startKoinPolling = function () {
+    function startStatusUpdates() {
         window.koinSessionActive = true;
-        form.setAttribute("data-enabled", "1");
+        updateStatus();
+        startEvents();
+    }
 
-        // Satu kali AJAX untuk mengambil status sesi dan countdown terkini.
-        updateStatus(false);
-
-        // Setelah itu saldo diperbarui melalui SSE, bukan polling AJAX 500 ms.
-        startKoinEvents();
-    };
-
-    window.stopRefresh = function () {
-        stopKoinEvents();
-    };
-});
-
-// AJAX PEMBAYARAN
-document.addEventListener("DOMContentLoaded", function () {
-    var form = document.getElementById("payForm");
-    if (!form) return;
-
-    var fasInput = form.querySelector('input[name="fas"]');
-    var button = form.querySelector('input[type="submit"]');
-    var message = document.getElementById("ajaxMessage");
-
-    form.addEventListener("submit", function (event) {
+    function startSession(event) {
         event.preventDefault();
-
-        if (form.dataset.loading === "1") return;
-
-        if (!fasInput || !fasInput.value) {
-            if (message) message.textContent = "Data sesi tidak ditemukan.";
-            return;
-        }
-
+        var form = byId("startForm");
+        var button = form && form.querySelector('button[type="submit"]');
+        if (!form || form.dataset.loading === "1") return;
         form.dataset.loading = "1";
-        window.koinPaymentInProgress = true;
-        if (typeof window.stopRefresh === "function") window.stopRefresh();
         if (button) {
             button.disabled = true;
-            button.value = "Memproses pembayaran...";
+            button.textContent = "Menyiapkan sesi...";
         }
+        showMessage("startMessage", "Menyiapkan sesi koin...");
 
-        if (message) {
-            message.innerHTML = '<span class="koin-spinner"></span> Memproses pembayaran...';
+        requestAction("start")
+            .then(function (data) {
+                if (!data || data.success !== true) {
+                    var message = data && data.error === "busy" ?
+                        "Sistem sedang digunakan pelanggan lain." :
+                        (data && data.error ? data.error : "Gagal memulai sesi.");
+                    throw new Error(message);
+                }
+                renderStatus(data);
+                showMessage("startMessage", "");
+                startEvents();
+            })
+            .catch(function (error) {
+                showMessage("startMessage", "Gagal memulai sesi: " + error.message);
+            })
+            .finally(function () {
+                form.dataset.loading = "0";
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = "Mulai Masukkan Koin";
+                }
+            });
+    }
+
+    function connectInternet(event) {
+        event.preventDefault();
+        var form = byId("connectForm");
+        var button = byId("connectButton");
+        if (!form || connectBusy) return;
+
+        connectBusy = true;
+        window.koinPaymentInProgress = true;
+        stopEvents();
+
+        if (button) {
+            button.disabled = true;
+            button.textContent = "Memproses pembayaran...";
         }
+        showMessage("ajaxMessage", "Memeriksa dan mengunci saldo koin...");
 
-        var url = form.getAttribute("action") + "?fas=" +
-            encodeURIComponent(fasInput.value + ", action=pay, ajax=1");
-
-        fetch(url, {
-            method: "GET",
-            credentials: "same-origin",
-            cache: "no-store"
-        })
-        .then(function (response) {
-            return response.text().then(function (text) {
-                var data;
-                try {
-                    data = JSON.parse(text);
-                } catch (error) {
-                    throw new Error("Respons bukan JSON (HTTP " + response.status + ")");
+        requestAction("pay")
+            .then(function (data) {
+                if (!data || data.success !== true) {
+                    throw new Error(data && data.error ? data.error : "Pembayaran gagal.");
+                }
+                var amount = Number(data.paid_amount);
+                var duration = Number(data.duration_minutes);
+                if (!Number.isFinite(amount) || amount <= 0 ||
+                    !Number.isFinite(duration) || duration <= 0) {
+                    throw new Error("Data pembayaran tidak valid.");
                 }
 
-                if (!response.ok) throw new Error("HTTP " + response.status);
-                return data;
-            });
-        })
-        .then(function (data) {
-            if (!data || data.success !== true) {
-                throw new Error(data && data.error ? data.error : "Pembayaran gagal.");
-            }
-
-            var amount = Number(data.paid_amount);
-            var duration = Number(data.duration_minutes);
-
-            if (!Number.isFinite(amount) || amount <= 0 ||
-                !Number.isFinite(duration) || duration <= 0) {
-                throw new Error("Data pembayaran tidak valid.");
-            }
-
-            window.stopRefresh();
-
-            // Form ini berisi fas, continue=clicked, dan landing=yes.
-            // Native submit melewati handler AJAX agar COMMIT tidak terulang.
-            form.submit();
-        })
-        .catch(function (error) {
-            window.koinPaymentInProgress = false;
-            if (typeof window.startKoinPolling === "function") window.startKoinPolling();
-            if (message) message.textContent = "Gagal AJAX: " + error.message;
-        })
-        .finally(function () {
-            form.dataset.loading = "0";
-            if (button && !window.koinPaymentInProgress) {
-                button.disabled = false;
-                button.value = "MASUK INTERNET";
-            }
-        });
-    });
-});
-
-// AJAX PEMBATALAN SESI KOIN
-document.addEventListener("DOMContentLoaded", function () {
-    var button = document.getElementById("cancelButton");
-    var form = document.getElementById("refreshForm");
-    if (!button || !form) return;
-
-    var fasInput = form.querySelector('input[name="fas"]');
-    var message = document.getElementById("ajaxMessage");
-    var cancelInFlight = false;
-
-    window.cancelKoinSession = function () {
-        if (cancelInFlight) return;
-        if (!fasInput || !fasInput.value) {
-            if (message) message.textContent = "Data sesi tidak ditemukan.";
-            return;
-        }
-
-        cancelInFlight = true;
-        button.disabled = true;
-        button.textContent = "Sedang membatalkan ...";
-
-        if (typeof window.stopRefresh === "function") {
-            window.stopRefresh();
-        }
-
-        var url = form.getAttribute("action") + "?fas=" +
-            encodeURIComponent(fasInput.value + ", action=cancel, ajax=1");
-
-        fetch(url, {
-            method: "GET",
-            credentials: "same-origin",
-            cache: "no-store"
-        })
-        .then(function (response) {
-            return response.text().then(function (text) {
-                var data;
-                try {
-                    data = JSON.parse(text);
-                } catch (error) {
-                    throw new Error("Respons bukan JSON.");
+                showMessage("ajaxMessage", "Pembayaran tersimpan. Melanjutkan autentikasi...");
+                // Kirim form asli tema baru. submit() native melewati handler ini.
+                form.submit();
+            })
+            .catch(function (error) {
+                window.koinPaymentInProgress = false;
+                connectBusy = false;
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = "HUBUNGKAN INTERNET";
                 }
-                if (!response.ok) throw new Error("HTTP " + response.status);
-                return data;
+                showMessage("ajaxMessage", "Gagal memproses pembayaran: " + error.message);
+                startEvents();
+                updateStatus();
             });
-        })
-        .then(function (data) {
-            if (!data || data.success !== true) {
-                throw new Error(data && data.error ?
-                    data.error : "Pembatalan gagal.");
-            }
+    }
 
-            window.koinSessionActive = false;
+    function cancelSession() {
+        if (cancelBusy || window.koinPaymentInProgress) return;
+        cancelBusy = true;
+        stopEvents();
+        var button = byId("cancelButton");
+        if (button) {
+            button.disabled = true;
+            button.textContent = "Membatalkan...";
+        }
 
-            var sessionPanel = document.getElementById("sessionPanel");
-            var startPanel = document.getElementById("startPanel");
-            var saldo = document.getElementById("saldo");
-            var payForm = document.getElementById("payForm");
-            var countdown = document.getElementById("countdown");
+        requestAction("cancel")
+            .then(function (data) {
+                if (!data || data.success !== true) {
+                    throw new Error(data && data.error ? data.error : "Pembatalan gagal.");
+                }
+                window.koinSessionActive = false;
+                stopCountdown();
+                var sessionPanel = byId("sessionPanel");
+                var startPanel = byId("startPanel");
+                if (sessionPanel) sessionPanel.style.display = "none";
+                if (startPanel) startPanel.style.display = "";
+                var saldo = byId("saldo");
+                var countdown = byId("countdown");
+                var connectButton = byId("connectButton");
+                if (saldo) saldo.textContent = "0";
+                if (countdown) countdown.textContent = "0";
+                if (connectButton) connectButton.style.display = "none";
+                showMessage("startMessage", "Sesi dibatalkan.");
+                showMessage("ajaxMessage", "");
+            })
+            .catch(function (error) {
+                showMessage("ajaxMessage", "Gagal membatalkan sesi: " + error.message);
+                startEvents();
+                updateStatus();
+            })
+            .finally(function () {
+                cancelBusy = false;
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = "BATAL";
+                }
+            });
+    }
 
-            if (saldo) saldo.textContent = "0";
-            if (payForm) payForm.style.display = "none";
-            if (countdown) countdown.textContent = "0";
+    document.addEventListener("DOMContentLoaded", function () {
+        var startForm = byId("startForm");
+        var connectForm = byId("connectForm");
+        var cancelButton = byId("cancelButton");
 
-            if (sessionPanel && startPanel) {
-                sessionPanel.style.display = "none";
-                startPanel.style.display = "";
-                var startMessage = document.getElementById("startMessage");
-                if (startMessage) startMessage.textContent = "Sesi dibatalkan.";
-            } else {
-                window.location.href = form.getAttribute("action") +
-                    "?fas=" + encodeURIComponent(fasInput.value);
-            }
-        })
-        .catch(function (error) {
-            if (message) {
-                message.textContent = "Gagal membatalkan sesi: " + error.message;
-            }
-            if (typeof window.startKoinPolling === "function") {
-                window.startKoinPolling();
-            }
-        })
-        .finally(function () {
-            cancelInFlight = false;
-            button.disabled = false;
-            button.textContent = "BATAL";
-        });
-    };
+        if (startForm) startForm.addEventListener("submit", startSession);
+        if (connectForm) connectForm.addEventListener("submit", connectInternet);
+        if (cancelButton) cancelButton.addEventListener("click", cancelSession);
 
-    button.addEventListener("click", function () {
-        window.cancelKoinSession();
+        var sessionPanel = byId("sessionPanel");
+        if (sessionPanel && sessionPanel.style.display !== "none") {
+            startStatusUpdates();
+        }
     });
-});
+})();
