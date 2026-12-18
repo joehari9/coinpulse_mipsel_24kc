@@ -28,12 +28,15 @@ done
 if [ -e /root/sse-server-paymentd.lua ]; then cp -p /root/sse-server-paymentd.lua "$BACKUP_DIR/sse-server-paymentd.lua"; fi
 
 for name in koin paymentd socket-test tx_low statusd; do
-    install -m 0755 "$BIN_DIR/$name" "/usr/bin/$name"
+    cp "$BIN_DIR/$name" "/usr/bin/$name"
+    chmod 0755 "/usr/bin/$name"
 done
 for name in statusd sse-paymentd paymentd; do
-    install -m 0755 "$INIT_DIR/$name" "/etc/init.d/$name"
+    cp "$INIT_DIR/$name" "/etc/init.d/$name"
+    chmod 0755 "/etc/init.d/$name"
 done
-install -m 0644 "$ROOT_DIR/sse-server-paymentd.lua" /root/sse-server-paymentd.lua
+cp "$ROOT_DIR/sse-server-paymentd.lua" /root/sse-server-paymentd.lua
+chmod 0644 /root/sse-server-paymentd.lua
 mkdir -p /root/sse-webroot
 
 echo "Instalasi file selesai."
