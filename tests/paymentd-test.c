@@ -285,6 +285,72 @@ static void test_incomplete_tail_quarantine(void)
           "quarantine retains the original incomplete event data");
 }
 
+static void test_commit_ack_idempotency(void)
+{
+    PaymentState state = active_fixture();
+    char response[512];
+
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare paid session for COMMIT/ACK tests");
+
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "\\"action\\":\\"committed\\"") != NULL,
+          "COMMIT persists payment before stopping the coin worker");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 1 && loaded.paid_amount == 500 &&
+          loaded.balance == 0,
+          "committed payment state passes persistence validation");
+
+    handle_ack("192.0.2.10", "02:00:00:00:00:10",
+               response, sizeof(response));
+    CHECK(strstr(response, "\\"action\\":\\"acknowledged\\"") != NULL,
+          "ACK advances committed state from 1 to 2");
+
+    CHECK(load_state(&loaded) == 0 && loaded.committed == 2,
+          "acknowledged state survives save/load");
+
+    handle_ack("192.0.2.10", "02:00:00:00:00:10",
+               response, sizeof(response));
+    CHECK(strstr(response, "already_acknowledged") != NULL,
+          "repeated ACK is idempotent");
+
+    handle_cancel("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "committed_session_protected") != NULL,
+          "CANCEL cannot erase a committed payment");
+
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "already_committed") != NULL,
+          "repeated COMMIT returns the existing committed payment");
+}
+
+static void test_expiry_preserves_event_sequence(void)
+{
+    PaymentState state = active_fixture();
+    char response[512];
+    (void)response;
+
+    state.balance = 500;
+    state.last_event_id = 77;
+    state.coin_deadline = (long long)time(NULL) - 1;
+    CHECK(save_state(&state) == 0,
+          "prepare expired session with a nonzero event sequence");
+
+    CHECK(expire_payment_session() == 0,
+          "expired uncommitted session is safely cleared");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.active == 0 && loaded.balance == 0 &&
+          loaded.last_event_id == 77,
+          "expiry clears session balance but preserves last_event_id");
+}
+
 static void test_startup_recovery(void)
 {
     PaymentState state = active_fixture();
@@ -314,6 +380,12 @@ int main(void)
     test_invalid_denomination();
     test_malformed_complete_event_is_held();
     test_incomplete_tail_quarantine();
+
+    reset_runtime();
+    test_commit_ack_idempotency();
+
+    reset_runtime();
+    test_expiry_preserves_event_sequence();
 
     reset_runtime();
     test_startup_recovery();
