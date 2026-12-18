@@ -215,7 +215,7 @@ generate_splash_sequence() {
     PAYMENT_PAID_AMOUNT=0
     if payment_status; then
         case "$PAYMENT_ACTIVE:$PAYMENT_COMMITTED" in
-            1:0|0:1|0:2) SESSION_VISIBLE=1 ;;
+            1:0|0:1) SESSION_VISIBLE=1 ;;
         esac
     fi
 
@@ -257,7 +257,7 @@ generate_splash_sequence() {
         echo '<div id="sessionPanel" style="display:none">'
     fi
 
-    if [ "$PAYMENT_COMMITTED" = "1" ] || [ "$PAYMENT_COMMITTED" = "2" ]; then
+    if [ "$PAYMENT_COMMITTED" = "1" ]; then
         echo '<h3>Nominal koin: Rp <span id="saldo">'"$PAYMENT_PAID_AMOUNT"'</span></h3>'
         echo '<p id="sessionInfo">Pembayaran tersimpan. Tekan HUBUNGKAN INTERNET untuk melanjutkan.</p>'
     else
@@ -275,7 +275,7 @@ generate_splash_sequence() {
 <input type="hidden" name="landing" value="yes">'
 
     if { [ "$PAYMENT_ACTIVE" = "1" ] && [ "$PAYMENT_BALANCE" -gt 0 ]; } ||
-       [ "$PAYMENT_COMMITTED" = "1" ] || [ "$PAYMENT_COMMITTED" = "2" ]; then
+       [ "$PAYMENT_COMMITTED" = "1" ]; then
         echo '<button type="submit" id="connectButton">HUBUNGKAN INTERNET</button>'
     else
         echo '<button type="submit" id="connectButton" style="display:none">HUBUNGKAN INTERNET</button>'
