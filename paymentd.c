@@ -985,7 +985,6 @@ static int process_pending(void)
     int pulses;
 
     int result = 0;
-    int restart_needed = 0;
 
     while (1) {
         long line_start = ftell(fp);
@@ -1146,10 +1145,6 @@ static int process_pending(void)
         }
 
         if (credited) {
-            restart_needed = 1;
-        }
-
-        if (credited) {
             printf(
                 "Event %llu dikreditkan: Rp%lld, saldo Rp%lld\n",
                 id,
@@ -1179,29 +1174,24 @@ static int process_pending(void)
 
     /*
      * Kredit saldo sudah persisten. Sebelum pending dihapus,
-     * pastikan TX_LOW siap untuk sesi yang masih aktif.
+     * selaraskan timer TX_LOW dengan coin_deadline yang tersimpan.
      *
-     * Jika pemrosesan sebelumnya sudah menyimpan last_event_id
-     * tetapi restart TX_LOW gagal, retry akan mengenali event
-     * sebagai duplikat. Karena itu status worker juga diperiksa:
-     * worker yang belum READY harus dipulihkan meskipun event
-     * tidak dikreditkan ulang.
+     * STOP lalu START-FOR dengan sisa deadline membuat retry
+     * bersifat idempoten: pengulangan tidak memperpanjang jendela
+     * koin, termasuk bila unlink pending sebelumnya gagal.
      */
     if (result == 0 &&
         state.active == 1 &&
         state.committed == 0 &&
         state.coin_deadline > (long long)time(NULL)) {
 
-        int worker_ready =
-            (system("/root/tx_low --status >/dev/null 2>&1") == 0);
-
-        if (restart_needed || !worker_ready) {
-            if (tx_low_restart_or_recover() < 0) {
-                fprintf(stderr,
-                        "Event: TX_LOW gagal dipulihkan; pending dipertahankan untuk retry.\n");
-                tx_low_stop_checked("retry pemrosesan event koin");
-                result = -1;
-            }
+        if (tx_low_stop_checked("sinkronisasi deadline event koin") < 0) {
+            result = -1;
+        } else if (tx_low_start_for_deadline(state.coin_deadline) < 0) {
+            fprintf(stderr,
+                    "Event: TX_LOW gagal diselaraskan dengan deadline; pending dipertahankan untuk retry.\n");
+            tx_low_stop_checked("retry sinkronisasi deadline event koin");
+            result = -1;
         }
     }
 
