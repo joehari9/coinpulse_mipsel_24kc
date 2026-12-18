@@ -351,6 +351,25 @@ static void test_expiry_preserves_event_sequence(void)
           "expiry clears session balance but preserves last_event_id");
 }
 
+static void test_periodic_worker_health_recovery(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare active session for periodic TX_LOW health check");
+
+    test_worker_ready = 0;
+    tx_low_reconciled_event_id = state.last_event_id;
+    tx_low_reconciled_valid = 1;
+
+    CHECK(ensure_active_tx_low() == 0,
+          "health check restores a missing worker during active coin window");
+    CHECK(test_worker_ready,
+          "periodic health recovery reaches simulated READY");
+    CHECK(tx_low_reconciled_valid &&
+          tx_low_reconciled_event_id == state.last_event_id,
+          "health recovery preserves the matching event reconciliation marker");
+}
+
 static void test_startup_recovery(void)
 {
     PaymentState state = active_fixture();
@@ -386,6 +405,9 @@ int main(void)
 
     reset_runtime();
     test_expiry_preserves_event_sequence();
+
+    reset_runtime();
+    test_periodic_worker_health_recovery();
 
     reset_runtime();
     test_startup_recovery();
