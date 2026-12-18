@@ -1,0 +1,63 @@
+name: Build StatusD OpenWrt MIPS
+
+on:
+  workflow_dispatch:
+
+env:
+  SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
+  SDK_URL: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+
+jobs:
+  build-statusd:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache OpenWrt SDK
+        id: sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDK_DIR }}
+          key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-statusd-v1
+
+      - name: Download and extract SDK if needed
+        run: |
+          if [ ! -d "$SDK_DIR" ] || \
+             ! find "$SDK_DIR/staging_dir" -type f \
+             -name 'mipsel-openwrt-linux-musl-gcc' | grep -q .; then
+            echo "Mengunduh OpenWrt SDK 23.05.5..."
+            wget "$SDK_URL" -O sdk.tar.xz
+            tar -xf sdk.tar.xz
+            rm sdk.tar.xz
+          else
+            echo "SDK ditemukan di cache."
+          fi
+
+      - name: Compile statusd only
+        run: |
+          SDK="$PWD/$SDK_DIR"
+          export STAGING_DIR="$SDK/staging_dir"
+
+          CC=$(find "$SDK/staging_dir" -type f \
+            -name 'mipsel-openwrt-linux-musl-gcc' | head -n 1)
+
+          if [ -z "$CC" ]; then
+            echo "Compiler MIPS tidak ditemukan!"
+            exit 1
+          fi
+
+          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
+            -o statusd statusd.c
+
+          file statusd
+          readelf -h statusd | grep -E 'Class:|Data:|Machine:'
+          ls -lh statusd
+
+      - name: Upload statusd binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: statusd-openwrt-mipsel-24kc
+          path: statusd
+          if-no-files-found: error
