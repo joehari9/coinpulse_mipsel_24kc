@@ -237,6 +237,55 @@ static void test_state_save_failure(void)
           "retry credits the event exactly once");
 }
 
+static void test_out_of_order_events_are_held(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    CHECK(save_state(&state) == 0,
+          "prepare active session for event ordering test");
+
+    char events[320];
+    snprintf(events, sizeof(events),
+             "{\\"id\\":2,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n"
+             "{\\"id\\":1,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n",
+             now, now);
+    write_text(PENDING_FILE, events);
+
+    CHECK(process_pending() < 0,
+          "out-of-order event IDs are rejected before queue processing");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 0 && loaded.last_event_id == 0,
+          "out-of-order queue cannot partially credit a higher ID");
+    CHECK(exists(PENDING_FILE),
+          "out-of-order pending queue is retained for inspection");
+}
+
+static void test_ordered_replay_with_old_events(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    state.last_event_id = 2;
+    CHECK(save_state(&state) == 0,
+          "prepare state with already processed event IDs");
+
+    char events[480];
+    snprintf(events, sizeof(events),
+             "{\\"id\\":1,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n"
+             "{\\"id\\":2,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n"
+             "{\\"id\\":3,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n",
+             now, now, now);
+    write_text(PENDING_FILE, events);
+
+    CHECK(process_pending() == 0,
+          "ordered pending queue accepts already processed replay prefix");
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 3,
+          "ordered replay skips old IDs and credits only the new event");
+}
+
 static void test_invalid_denomination(void)
 {
     long long now = (long long)time(NULL);
@@ -396,6 +445,12 @@ int main(void)
     CHECK(save_state(&state) == 0, "create baseline state for event tests");
     test_pending_replay_after_unlink_failure();
     test_state_save_failure();
+    test_out_of_order_events_are_held();
+
+    reset_runtime();
+    test_ordered_replay_with_old_events();
+
+    reset_runtime();
     test_invalid_denomination();
     test_malformed_complete_event_is_held();
     test_incomplete_tail_quarantine();
