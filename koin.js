@@ -184,6 +184,8 @@ document.addEventListener("DOMContentLoaded", function () {
         // Server SSE mengirim event bernama "status".
         // Event hanya pemicu; saldo tetap dibaca melalui AJAX STATUS.
         eventSource.addEventListener("status", function () {
+            // Payload SSE sengaja tidak memuat saldo atau identitas.
+            // Ambil data terkini melalui AJAX STATUS.
             if (window.koinPaymentInProgress) return;
 
             if (inFlight) {
