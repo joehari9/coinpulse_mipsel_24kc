@@ -49,6 +49,7 @@ jobs:
 
   build-mips:
     name: Compile OpenWrt MIPS binaries
+    needs: syntax-check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
