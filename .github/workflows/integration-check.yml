@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test-statusd-integration
+      - fix-paymentd-stop-safety
   pull_request:
     branches:
       - test-statusd-integration
