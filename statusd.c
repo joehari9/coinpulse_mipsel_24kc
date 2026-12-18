@@ -253,7 +253,7 @@ static int read_state(PaymentState *state)
     if (fgetc(fp) != EOF || ferror(fp))
         goto done;
 
-    for (fields = 11; fields >= 5; fields -= (fields == 11 ? 3 : 3)) {
+    for (fields = 11; fields >= 5; fields -= 3) {
         if (parse_state_line(line, &parsed, fields) == 0 &&
             validate_state(&parsed, fields) == 0) {
             *state = parsed;
@@ -291,7 +291,7 @@ static void serve_client(int fd)
 {
     char command[32];
     size_t used = 0;
-    char ch;
+    char ch = '\0';
     ssize_t n;
     PaymentState s;
     char response[512];
@@ -313,14 +313,16 @@ static void serve_client(int fd)
     command[used] = '\0';
 
     if (strcmp(command, "STATUS") != 0) {
-        (void)write_all(fd,
-            "{\"success\":false,\"error\":\"unsupported_command\"}\n", 49);
+        static const char error[] =
+            "{\"success\":false,\"error\":\"unsupported_command\"}\n";
+        (void)write_all(fd, error, sizeof(error) - 1);
         return;
     }
 
     if (read_state(&s) < 0) {
-        (void)write_all(fd,
-            "{\"success\":false,\"error\":\"state_unavailable\"}\n", 47);
+        static const char error[] =
+            "{\"success\":false,\"error\":\"state_unavailable\"}\n";
+        (void)write_all(fd, error, sizeof(error) - 1);
         return;
     }
 
