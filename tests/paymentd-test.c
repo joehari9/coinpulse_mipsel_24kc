@@ -172,6 +172,19 @@ static void test_balance_invariant(void)
     PaymentState loaded;
     CHECK(load_state(&loaded) == 0 && loaded.balance == 500,
           "valid payment state survives save/load");
+
+    long long now = (long long)time(NULL);
+    char invalid_state[512];
+    snprintf(invalid_state, sizeof(invalid_state),
+             "{\\"active\\":1,\\"balance\\":750,\\"last_event_id\\":0,"
+             "\\"started_at\\":%lld,\\"expires_at\\":0,"
+             "\\"coin_deadline\\":%lld,\\"owner_ip\\":\\"192.0.2.10\\","
+             "\\"owner_mac\\":\\"02:00:00:00:00:10\\","
+             "\\"committed\\":0,\\"paid_amount\\":0,\\"committed_at\\":0}\\n",
+             now - 10, now + 50);
+    write_text(STATE_FILE, invalid_state);
+    CHECK(load_state(&loaded) < 0,
+          "state reader rejects persisted balances outside Rp500 multiples");
 }
 
 static void test_pending_replay_after_unlink_failure(void)
