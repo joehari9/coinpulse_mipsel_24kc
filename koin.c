@@ -346,6 +346,26 @@ static int baca_sequence(const Config *c, long long *id)
         return -1;
     }
 
+    /*
+     * File sequence harus berisi tepat satu angka.
+     * Jangan abaikan baris tambahan: data rusak tidak boleh
+     * menyebabkan event ID lama dipakai ulang.
+     */
+    int ch;
+    while ((ch = fgetc(f)) != EOF) {
+        if (!isspace((unsigned char)ch)) {
+            fclose(f);
+            fprintf(stderr, "Sequence memiliki data tambahan\n");
+            return -1;
+        }
+    }
+
+    if (ferror(f)) {
+        fclose(f);
+        perror("Gagal membaca sisa sequence");
+        return -1;
+    }
+
     fclose(f);
     *id = n;
 
