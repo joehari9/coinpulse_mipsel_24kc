@@ -71,6 +71,12 @@ payment_ack() {
 }
 
 landing_page() {
+    originurl=$(printf "${originurl//%/\\x}")
+    gatewayurl=$(printf "${gatewayurl//%/\\x}")
+
+    configure_log_location
+    . "$mountpoint/ndscids/ndsinfo"
+
     if ! payment_status; then
         show_redirect_loader "Status pembayaran belum tersedia" "Kembali ke halaman hotspot..."
         exit 0
