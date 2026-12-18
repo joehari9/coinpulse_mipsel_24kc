@@ -177,21 +177,14 @@ document.addEventListener("DOMContentLoaded", function () {
     function startKoinEvents() {
         if (eventSource || typeof EventSource === "undefined") return;
 
-        eventSource = new EventSource("http://192.168.10.1:8080/events");
+        eventSource = new EventSource(
+            "http://" + window.location.hostname + ":8080/events"
+        );
 
-        eventSource.addEventListener("coin", function (event) {
+        // Server SSE mengirim event bernama "status".
+        // Event hanya pemicu; saldo tetap dibaca melalui AJAX STATUS.
+        eventSource.addEventListener("status", function () {
             if (window.koinPaymentInProgress) return;
-
-            // SSE hanya menjadi pemicu. Saldo tetap dibaca dari paymentd
-            // melalui AJAX STATUS, bukan dari /tmp/koin.json.
-            var data;
-            try {
-                data = JSON.parse(event.data);
-            } catch (error) {
-                return;
-            }
-
-            if (!data || !Number.isFinite(Number(data.event_id))) return;
 
             if (inFlight) {
                 pendingStatus = true;
@@ -393,24 +386,9 @@ document.addEventListener("DOMContentLoaded", function () {
 
             window.stopRefresh();
 
-            var continueForm = document.createElement("form");
-            continueForm.method = "get";
-            continueForm.action = "/opennds_preauth/";
-
-            var fasField = document.createElement("input");
-            fasField.type = "hidden";
-            fasField.name = "fas";
-            fasField.value = fasInput.value;
-            continueForm.appendChild(fasField);
-
-            var continueField = document.createElement("input");
-            continueField.type = "hidden";
-            continueField.name = "continue";
-            continueField.value = "clicked";
-            continueForm.appendChild(continueField);
-
-            document.body.appendChild(continueForm);
-            continueForm.submit();
+            // Form ini berisi fas, continue=clicked, dan landing=yes.
+            // Native submit melewati handler AJAX agar COMMIT tidak terulang.
+            form.submit();
         })
         .catch(function (error) {
             window.koinPaymentInProgress = false;
@@ -421,7 +399,7 @@ document.addEventListener("DOMContentLoaded", function () {
             form.dataset.loading = "0";
             if (button && !window.koinPaymentInProgress) {
                 button.disabled = false;
-                button.value = "Bayar";
+                button.value = "MASUK INTERNET";
             }
         });
     });
@@ -511,7 +489,7 @@ document.addEventListener("DOMContentLoaded", function () {
         .finally(function () {
             cancelInFlight = false;
             button.disabled = false;
-            button.textContent = "Batalkan";
+            button.textContent = "BATAL";
         });
     };
 
