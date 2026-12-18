@@ -16,21 +16,43 @@
 #include <sys/types.h>
 #include <strings.h>
 
+#ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/payment-control.sock"
+#endif
 #define SOCKET_BUFFER 512
+#ifndef BAD_FILE
 #define BAD_FILE "/tmp/coin-events.bad"
-#define EVENT_FILE   "/tmp/coin-events.log"
+#endif
+#ifndef EVENT_FILE
+#define EVENT_FILE "/tmp/coin-events.log"
+#endif
+#ifndef PENDING_FILE
 #define PENDING_FILE "/tmp/coin-events.pending"
-#define LOCK_FILE    "/tmp/coin-events.lock"
-#define STATE_FILE   "/tmp/payment-session.json"
+#endif
+#ifndef LOCK_FILE
+#define LOCK_FILE "/tmp/coin-events.lock"
+#endif
+#ifndef STATE_FILE
+#define STATE_FILE "/tmp/payment-session.json"
+#endif
+#ifndef STATE_LOCK_FILE
 #define STATE_LOCK_FILE "/tmp/payment-state.lock"
+#endif
 
 #define BUFFER_SIZE 512
+#ifndef CONFIG_FILE
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
+#endif
 #define MAX_DURATION 86400
+#ifndef TX_LOW_START
 #define TX_LOW_START   "/root/tx_low >/dev/null 2>&1 &"
+#endif
+#ifndef TX_LOW_RESTART
 #define TX_LOW_RESTART "/root/tx_low --restart >/dev/null 2>&1"
+#endif
+#ifndef TX_LOW_STOP
 #define TX_LOW_STOP    "/root/tx_low --stop >/dev/null 2>&1"
+#endif
 
 typedef struct {
     int active;
