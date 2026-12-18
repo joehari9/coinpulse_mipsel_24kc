@@ -1023,7 +1023,7 @@ static int validate_pending_order(FILE *fp)
         if (have_previous && id <= previous_id) {
             fprintf(stderr,
                     "Urutan event ID tidak valid: %llu setelah %llu. "
-                    "Pending ditahan tanpa perubahan saldo.\\n",
+                    "Pending ditahan tanpa perubahan saldo.\n",
                     id, previous_id);
             result = -1;
             break;
@@ -1078,7 +1078,7 @@ static int process_pending(void)
 
     if (order_check < 0) {
         fprintf(stderr,
-                "Pending event order check failed; queue retained.\\n");
+                "Pending event order check failed; queue retained.\n");
         result = -1;
     }
 
