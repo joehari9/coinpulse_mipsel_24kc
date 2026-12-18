@@ -82,10 +82,12 @@ landing_page() {
         exit 0
     fi
 
+    # Hanya COMMIT yang belum di-ACK boleh meneruskan autentikasi.
+    # committed=2 berarti pembayaran ini sudah pernah dipakai.
     case "$PAYMENT_COMMITTED" in
-        1|2) ;;
+        1) ;;
         *)
-            show_redirect_loader "Pembayaran belum diproses" "Kembali ke halaman hotspot..."
+            show_redirect_loader "Pembayaran sudah selesai atau belum diproses" "Kembali ke halaman hotspot..."
             exit 0
             ;;
     esac
@@ -490,6 +492,15 @@ payment_commit() {
     )
 
     [ "$PAYMENT_SUCCESS" = "true" ] || return 1
+
+    PAYMENT_COMMITTED=$(
+        printf '%s' "$PAYMENT_RESPONSE" |
+        jsonfilter -e '@.committed' 2>/dev/null
+    )
+
+    # Retry hanya sah selama COMMIT masih menunggu ACK.
+    # Respons idempoten committed=2 tidak boleh memulai autentikasi ulang.
+    [ "$PAYMENT_COMMITTED" = "1" ] || return 1
 
     PAYMENT_PAID_AMOUNT=$(
         printf '%s' "$PAYMENT_RESPONSE" |
