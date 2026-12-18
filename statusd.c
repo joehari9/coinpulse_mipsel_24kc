@@ -13,12 +13,14 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define STATE_FILE "/tmp/payment-session.json"
 #define STATE_LOCK_FILE "/tmp/payment-state.lock"
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #define BACKLOG 8
+#define CLIENT_READ_TIMEOUT_SEC 2
 
 typedef struct {
     int active;
@@ -295,6 +297,15 @@ static void serve_client(int fd)
     ssize_t n;
     PaymentState s;
     char response[512];
+    struct timeval read_timeout;
+
+    read_timeout.tv_sec = CLIENT_READ_TIMEOUT_SEC;
+    read_timeout.tv_usec = 0;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &read_timeout, sizeof(read_timeout)) < 0) {
+        perror("setsockopt SO_RCVTIMEO");
+        return;
+    }
 
     while (used + 1 < sizeof(command)) {
         n = read(fd, &ch, 1);
