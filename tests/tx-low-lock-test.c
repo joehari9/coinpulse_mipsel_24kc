@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -17,10 +18,10 @@ static int failures;
 
 #define CHECK(expr, label) do { \
     if (!(expr)) { \
-        fprintf(stderr, "FAIL: %s (line %d)\\n", label, __LINE__); \
+        fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); \
         failures++; \
     } else { \
-        printf("PASS: %s\\n", label); \
+        printf("PASS: %s\n", label); \
     } \
 } while (0)
 
@@ -76,7 +77,7 @@ int main(void)
         fd = open(marker, O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd < 0)
             _exit(5);
-        if (write(fd, "locked\\n", 7) != 7) {
+        if (write(fd, "locked\n", 7) != 7) {
             close(fd);
             _exit(6);
         }
@@ -106,7 +107,7 @@ int main(void)
     (void)unlink(LIFECYCLE_LOCK_FILE);
 
     if (failures) {
-        fprintf(stderr, "%d TX_LOW lock test(s) failed.\\n", failures);
+        fprintf(stderr, "%d TX_LOW lock test(s) failed.\n", failures);
         return 1;
     }
 
