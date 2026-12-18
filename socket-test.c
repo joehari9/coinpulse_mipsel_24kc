@@ -7,7 +7,8 @@
 #include <sys/un.h>
 #include <errno.h>
 
-#define SOCKET_FILE "/tmp/paymentd.sock"
+#define STATUS_SOCKET_FILE  "/tmp/paymentd.sock"
+#define CONTROL_SOCKET_FILE "/tmp/payment-control.sock"
 #define BUFFER_SIZE 512
 
 int main(int argc, char *argv[])
@@ -51,6 +52,11 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    const char *socket_file =
+        strcmp(argv[1], "STATUS") == 0
+            ? STATUS_SOCKET_FILE
+            : CONTROL_SOCKET_FILE;
+
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 
     if (fd < 0) {
@@ -64,7 +70,7 @@ int main(int argc, char *argv[])
     addr.sun_family = AF_UNIX;
 
     if (snprintf(addr.sun_path, sizeof(addr.sun_path),
-                 "%s", SOCKET_FILE) >=
+                 "%s", socket_file) >=
         (int)sizeof(addr.sun_path)) {
         fprintf(stderr, "Path socket terlalu panjang\n");
         close(fd);
