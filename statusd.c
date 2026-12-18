@@ -18,7 +18,9 @@
 
 #define STATE_FILE "/tmp/payment-session.json"
 #define STATE_LOCK_FILE "/tmp/payment-state.lock"
+#ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/paymentd.sock"
+#endif
 #define BACKLOG 8
 #define CLIENT_READ_TIMEOUT_SEC 2
 
