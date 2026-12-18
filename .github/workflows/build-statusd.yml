@@ -48,16 +48,27 @@ jobs:
             exit 1
           fi
 
-          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
-            -o statusd statusd.c
+          COMMON="-Os -s -Wall -Wextra -D_DEFAULT_SOURCE"
 
-          file statusd
-          readelf -h statusd | grep -E 'Class:|Data:|Machine:'
-          ls -lh statusd
+          # Binary normal: socket produksi
+          "$CC" $COMMON -o statusd statusd.c
 
-      - name: Upload statusd binary
+          # Binary uji: socket terpisah, tidak mengganggu statusd lama
+          "$CC" $COMMON -DSOCKET_FILE='"/tmp/statusd-test.sock"' \
+            -o statusd-test statusd.c
+
+          for BIN in statusd statusd-test; do
+            echo "=== $BIN ==="
+            file "$BIN"
+            readelf -h "$BIN" | grep -E 'Class:|Data:|Machine:'
+            ls -lh "$BIN"
+          done
+
+      - name: Upload statusd binaries
         uses: actions/upload-artifact@v4
         with:
           name: statusd-openwrt-mipsel-24kc
-          path: statusd
+          path: |
+            statusd
+            statusd-test
           if-no-files-found: error
