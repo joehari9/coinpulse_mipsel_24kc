@@ -52,6 +52,14 @@ jobs:
             -o /tmp/koin-sequence-test tests/koin-sequence-test.c
           /tmp/koin-sequence-test
 
+      - name: Run isolated TX_LOW lifecycle lock test
+        run: |
+          set -eu
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra \
+            -Wno-unused-function -Wno-unused-variable \
+            -o /tmp/tx-low-lock-test tests/tx-low-lock-test.c
+          /tmp/tx-low-lock-test
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
