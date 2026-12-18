@@ -108,7 +108,7 @@ jobs:
           {
             echo "Target: OpenWrt 23.05.5"
             echo "Architecture: ramips/mt7620, mipsel_24kc"
-            echo "Compiler: $(" $CC " --version | head -n 1)"
+            echo "Compiler: $("$CC" --version | head -n 1)"
             echo "Commit: $GITHUB_SHA"
             echo "Built files: koin, paymentd, socket-test, tx_low, statusd"
           } > dist/BUILD-INFO.txt
