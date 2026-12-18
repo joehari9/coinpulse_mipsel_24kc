@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
-  SDK_URL: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+  SDK_DIR: openwrt-sdk-23.05.3-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
+  SDK_URL: https://downloads.openwrt.org/releases/23.05.3/targets/ramips/mt7620/openwrt-sdk-23.05.3-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
 
 jobs:
   syntax-check:
@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.SDK_DIR }}
-          key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-integration-v1
+          key: openwrt-sdk-23.05.3-ramips-mt7620-gcc-12.3.0-integration-v1
 
       - name: Download and extract SDK if needed
         run: |
@@ -77,6 +77,7 @@ jobs:
              -name 'mipsel-openwrt-linux-musl-gcc' | grep -q .; then
             echo "Downloading OpenWrt SDK..."
             wget "$SDK_URL" -O sdk.tar.xz
+            echo "eb2bfc23836fa25e33bd3480d406f61c55945317480865f204211bdddc94363a  sdk.tar.xz" | sha256sum -c -
             tar -xf sdk.tar.xz
             rm sdk.tar.xz
           else
@@ -106,7 +107,7 @@ jobs:
             file "$binary"
           done
           {
-            echo "Target: OpenWrt 23.05.5"
+            echo "Target: OpenWrt 23.05.3"
             echo "Architecture: ramips/mt7620, mipsel_24kc"
             echo "Compiler: $("$CC" --version | head -n 1)"
             echo "Commit: $GITHUB_SHA"
@@ -128,7 +129,7 @@ jobs:
           install -m 0644 package/install.sh "$PKG/install.sh"
           cp dist/BUILD-INFO.txt "$PKG/BUILD-INFO.txt"
           cat > "$PKG/README.txt" <<'EOF'
-          Hotspot Koin Mini - OpenWrt 23.05.5 ramips/mt7620 mipsel_24kc
+          Hotspot Koin Mini - OpenWrt 23.05.3 ramips/mt7620 mipsel_24kc
 
           Isi:
             usr/bin/       koin, paymentd, socket-test, tx_low, statusd
