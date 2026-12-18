@@ -1123,7 +1123,8 @@ static int process_pending(void)
             timestamp >= state.started_at &&
             timestamp <= state.coin_deadline &&
             timestamp <= now &&
-            nominal > 0 &&
+            nominal >= 500 &&
+            nominal % 500 == 0 &&
             state.balance <= LLONG_MAX - nominal &&
             timestamp <= LLONG_MAX - coin_window_duration) {
 
