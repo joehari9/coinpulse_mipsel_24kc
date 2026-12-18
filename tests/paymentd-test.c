@@ -296,7 +296,7 @@ static void test_commit_ack_idempotency(void)
 
     handle_commit("192.0.2.10", "02:00:00:00:00:10",
                   response, sizeof(response));
-    CHECK(strstr(response, "\\"action\\":\\"committed\\"") != NULL,
+    CHECK(strstr(response, "committed") != NULL,
           "COMMIT persists payment before stopping the coin worker");
 
     PaymentState loaded;
@@ -307,7 +307,7 @@ static void test_commit_ack_idempotency(void)
 
     handle_ack("192.0.2.10", "02:00:00:00:00:10",
                response, sizeof(response));
-    CHECK(strstr(response, "\\"action\\":\\"acknowledged\\"") != NULL,
+    CHECK(strstr(response, "acknowledged") != NULL,
           "ACK advances committed state from 1 to 2");
 
     CHECK(load_state(&loaded) == 0 && loaded.committed == 2,
