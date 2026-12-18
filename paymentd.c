@@ -1497,16 +1497,23 @@ static void handle_start(
         snprintf(state.owner_mac, sizeof(state.owner_mac), "%s", mac);
     }
 
-    if (now > LLONG_MAX - coin_window_duration) {
-        snprintf(response, response_size,
-                 "{\"success\":false,\"error\":\"clock_overflow\"}\n");
-        goto out;
-    }
-    state.coin_deadline = now + coin_window_duration;
-    if (save_state(&state) < 0) {
-        snprintf(response, response_size,
-                 "{\"success\":false,\"error\":\"state_save_failed\"}\n");
-        goto out;
+    /*
+     * START baru membuat coin window. START ulang dari pemilik sesi
+     * yang sama tidak boleh memperpanjang deadline; hanya event koin
+     * valid yang boleh menggesernya.
+     */
+    if (!resumed) {
+        if (now > LLONG_MAX - coin_window_duration) {
+            snprintf(response, response_size,
+                     "{\\"success\\":false,\\"error\\":\\"clock_overflow\\"}\\n");
+            goto out;
+        }
+        state.coin_deadline = now + coin_window_duration;
+        if (save_state(&state) < 0) {
+            snprintf(response, response_size,
+                     "{\\"success\\":false,\\"error\\":\\"state_save_failed\\"}\\n");
+            goto out;
+        }
     }
 
     unlock_payment_state(state_lockfd);
@@ -1514,16 +1521,22 @@ static void handle_start(
 
     /* Event lock mencegah CANCEL/COMMIT/expiry menyela START TX_LOW. */
     if (resumed) {
-        if (tx_low_restart_or_recover() < 0) {
-            tx_low_stop_checked("START sesi yang dilanjutkan");
+        /*
+         * Pulihkan worker hanya untuk sisa deadline tersimpan.
+         * Jangan gunakan --restart karena itu dapat memulai timer penuh
+         * dan melampaui coin_deadline.
+         */
+        if (tx_low_stop_checked("START ulang sesi aktif") < 0 ||
+            tx_low_start_for_deadline(state.coin_deadline) < 0) {
+            tx_low_stop_checked("cleanup START ulang sesi aktif");
             snprintf(response, response_size,
-                     "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+                     "{\\"success\\":false,\\"error\\":\\"tx_low_not_ready\\"}\\n");
             goto out;
         }
     } else if (tx_low_control(TX_LOW_START) < 0) {
         tx_low_stop_checked("START gagal atau READY tidak tercapai");
         snprintf(response, response_size,
-                 "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+                 "{\\"success\\":false,\\"error\\":\\"tx_low_not_ready\\"}\\n");
         goto out;
     }
 
