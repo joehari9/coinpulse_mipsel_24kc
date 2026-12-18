@@ -254,17 +254,16 @@ generate_splash_sequence() {
         echo '<h3>Saldo: Rp <span id="saldo">0</span></h3>'
         echo "<p>Sisa waktu memasukkan koin: <span id=\"countdown\" data-deadline=\"0\" data-server-now=\"$NOW\">0</span> detik</p>"
         echo '<p id="ajaxMessage"></p>'
-        echo '<form id="refreshForm" data-enabled="0" action="/opennds_preauth/" method="get">'
+        echo '<form id="refreshForm" data-enabled="0" action="/opennds_preauth/" method="get" style="display:none">'
         echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-        echo '<input type="hidden" name="action" value="status">'
-        echo '<input type="submit" value="Perbarui Saldo">'
         echo '</form>'
         echo "<form id=\"payForm\" action=\"/opennds_preauth/\" method=\"get\" style=\"display:none\">"
         echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-        echo '<input type="hidden" name="action" value="pay">'
-        echo '<input type="submit" value="Bayar">'
+        echo '<input type="hidden" name="continue" value="clicked">'
+        echo '<input type="hidden" name="landing" value="yes">'
+        echo '<input type="submit" value="MASUK INTERNET">'
         echo '</form>'
-        echo '<button type="button" id="cancelButton">Batalkan</button>'
+        echo '<button type="button" id="cancelButton">BATAL</button>'
         echo '</div>'
 
         page_footer
@@ -364,19 +363,18 @@ generate_splash_sequence() {
     echo "<p>Sisa waktu memasukkan koin: <span id="countdown" data-deadline="$PAYMENT_DEADLINE" data-server-now="$NOW">$REMAINING</span> detik</p>"
     echo '<p id="ajaxMessage"></p>'
 
-    echo '<form id="refreshForm" action="/opennds_preauth/" method="get">'
+    echo '<form id="refreshForm" action="/opennds_preauth/" method="get" style="display:none">'
     echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-    echo '<input type="hidden" name="action" value="status">'
-    echo '<input type="submit" value="Perbarui Saldo">'
     echo '</form>'
 
-    # Tombol Bayar selalu tersedia, dikendalikan oleh JavaScript
+    # Form MASUK INTERNET dikirim setelah AJAX COMMIT berhasil.
     echo "<form id=\"payForm\" action=\"/opennds_preauth/\" method=\"get\" style=\"display:none\">"
     echo "<input type=\"hidden\" name=\"fas\" value=\"$fas\">"
-    echo "<input type=\"hidden\" name=\"action\" value=\"pay\">"
-    echo "<input type=\"submit\" value=\"Bayar\">"
-    echo "</form>"
-        echo '<button type="button" id="cancelButton">Batalkan Sesi</button>'
+    echo '<input type="hidden" name="continue" value="clicked">'
+    echo '<input type="hidden" name="landing" value="yes">'
+    echo '<input type="submit" value="MASUK INTERNET">'
+    echo '</form>'
+    echo '<button type="button" id="cancelButton">BATAL</button>'
 
 
     page_footer
