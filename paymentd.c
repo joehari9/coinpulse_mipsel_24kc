@@ -1175,9 +1175,40 @@ static int process_pending(void)
         result = -1;
     }
 
+    unlock_payment_state(lockfd);
+
     /*
-     * Pending dihapus hanya jika semua event yang tersisa
-     * sudah diproses atau potongan terakhir berhasil dikarantina.
+     * Kredit saldo sudah persisten. Sebelum pending dihapus,
+     * pastikan TX_LOW siap untuk sesi yang masih aktif.
+     *
+     * Jika pemrosesan sebelumnya sudah menyimpan last_event_id
+     * tetapi restart TX_LOW gagal, retry akan mengenali event
+     * sebagai duplikat. Karena itu status worker juga diperiksa:
+     * worker yang belum READY harus dipulihkan meskipun event
+     * tidak dikreditkan ulang.
+     */
+    if (result == 0 &&
+        state.active == 1 &&
+        state.committed == 0 &&
+        state.coin_deadline > (long long)time(NULL)) {
+
+        int worker_ready =
+            (system("/root/tx_low --status >/dev/null 2>&1") == 0);
+
+        if (restart_needed || !worker_ready) {
+            if (tx_low_restart_or_recover() < 0) {
+                fprintf(stderr,
+                        "Event: TX_LOW gagal dipulihkan; pending dipertahankan untuk retry.\n");
+                tx_low_stop_checked("retry pemrosesan event koin");
+                result = -1;
+            }
+        }
+    }
+
+    /*
+     * Pending baru dihapus setelah event aman diproses dan
+     * TX_LOW untuk sesi aktif sudah dipastikan READY.
+     * Jika unlink gagal, last_event_id mencegah kredit ganda.
      */
     if (result == 0) {
         if (unlink(PENDING_FILE) < 0 && errno != ENOENT) {
@@ -1186,19 +1217,6 @@ static int process_pending(void)
         }
     }
 
-    unlock_payment_state(lockfd);
-
-    if (restart_needed) {
-        if (tx_low_restart_or_recover() < 0) { result = -1; }
-
-        if (tx_low_wait_ready() < 0) {
-            fprintf(stderr,
-                    "Event: TX_LOW tidak mencapai READY setelah kredit koin.\n");
-
-            tx_low_stop_checked("pemrosesan event koin");
-            result = -1;
-        }
-    }
     return result;
 }
 
