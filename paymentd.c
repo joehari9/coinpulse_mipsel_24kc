@@ -107,6 +107,10 @@ static int setup_socket(void);
 static volatile sig_atomic_t running = 1;
 static int coin_window_duration = 0;
 
+/* Event ID terakhir yang deadline TX_LOW-nya sudah direkonsiliasi. */
+static unsigned long long tx_low_reconciled_event_id = 0;
+static int tx_low_reconciled_valid = 0;
+
 static int read_coin_window_duration(void)
 {
     FILE *fp;
@@ -1174,32 +1178,47 @@ static int process_pending(void)
     unlock_payment_state(lockfd);
 
     /*
-     * Kredit saldo sudah persisten. Sebelum pending dihapus,
-     * selaraskan timer TX_LOW dengan coin_deadline yang tersimpan.
+     * Rekonsiliasi TX_LOW hanya sekali untuk setiap last_event_id.
+     * Jika unlink pending gagal setelah rekonsiliasi sukses, retry
+     * tidak akan mematikan/menyalakan worker berulang kali.
      *
-     * STOP lalu START-FOR dengan sisa deadline membuat retry
-     * bersifat idempoten: pengulangan tidak memperpanjang jendela
-     * koin, termasuk bila unlink pending sebelumnya gagal.
+     * Jika worker hilang, status READY tetap memaksa recovery.
      */
-    if (result == 0 &&
-        state.active == 1 &&
-        state.committed == 0 &&
-        state.coin_deadline > (long long)time(NULL)) {
+    if (result == 0) {
+        if (state.active == 1 &&
+            state.committed == 0 &&
+            state.coin_deadline > (long long)time(NULL)) {
 
-        if (tx_low_stop_checked("sinkronisasi deadline event koin") < 0) {
-            result = -1;
-        } else if (tx_low_start_for_deadline(state.coin_deadline) < 0) {
-            fprintf(stderr,
-                    "Event: TX_LOW gagal diselaraskan dengan deadline; pending dipertahankan untuk retry.\n");
-            tx_low_stop_checked("retry sinkronisasi deadline event koin");
-            result = -1;
+            int worker_ready =
+                (system("/root/tx_low --status >/dev/null 2>&1") == 0);
+
+            if (!tx_low_reconciled_valid ||
+                tx_low_reconciled_event_id != state.last_event_id ||
+                !worker_ready) {
+
+                if (tx_low_stop_checked(
+                        "sinkronisasi deadline event koin") < 0) {
+                    result = -1;
+                } else if (tx_low_start_for_deadline(
+                               state.coin_deadline) < 0) {
+                    fprintf(stderr,
+                            "Event: TX_LOW gagal diselaraskan dengan deadline; pending dipertahankan per retry.\n");
+                    tx_low_stop_checked(
+                        "retry sinkronisasi deadline event koin");
+                    result = -1;
+                }
+            }
+        }
+
+        if (result == 0) {
+            tx_low_reconciled_event_id = state.last_event_id;
+            tx_low_reconciled_valid = 1;
         }
     }
 
     /*
      * Pending baru dihapus setelah event aman diproses dan
-     * TX_LOW untuk sesi aktif sudah dipastikan READY.
-     * Jika unlink gagal, last_event_id mencegah kredit ganda.
+     * rekonsiliasi TX_LOW berhasil. last_event_id mencegah kredit ganda.
      */
     if (result == 0) {
         if (unlink(PENDING_FILE) < 0 && errno != ENOENT) {
@@ -1908,6 +1927,8 @@ static int recover_tx_low(void)
     unlock_payment_state(lockfd);
 
     if (state.active != 1 || state.committed != 0) {
+        tx_low_reconciled_event_id = state.last_event_id;
+        tx_low_reconciled_valid = 1;
         printf("Recovery: tidak ada sesi koin aktif; TX_LOW tetap berhenti.\n");
         return 0;
     }
@@ -1939,6 +1960,9 @@ static int recover_tx_low(void)
         tx_low_stop_checked("pemulihan setelah READY gagal");
         return -1;
     }
+
+    tx_low_reconciled_event_id = state.last_event_id;
+    tx_low_reconciled_valid = 1;
 
     printf("Recovery: TX_LOW dimulai kembali selama %d detik.\n",
            (int)remaining);
