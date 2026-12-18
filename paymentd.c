@@ -2504,11 +2504,11 @@ int main(void)
     if (stop_result < 0) {
         fprintf(stderr,
                 "Paymentd keluar dengan status gagal karena TX_LOW "
-                "belum mengonfirmasi STOP.\\n");
+                "belum mengonfirmasi STOP.\n");
         return 1;
     }
 
-    printf("Paymentd berhenti.\\n");
+    printf("Paymentd berhenti.\n");
     return 0;
     
 }
