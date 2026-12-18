@@ -1505,13 +1505,13 @@ static void handle_start(
     if (!resumed) {
         if (now > LLONG_MAX - coin_window_duration) {
             snprintf(response, response_size,
-                     "{\\"success\\":false,\\"error\\":\\"clock_overflow\\"}\\n");
+                     "{\"success\":false,\"error\":\"clock_overflow\"}\n");
             goto out;
         }
         state.coin_deadline = now + coin_window_duration;
         if (save_state(&state) < 0) {
             snprintf(response, response_size,
-                     "{\\"success\\":false,\\"error\\":\\"state_save_failed\\"}\\n");
+                     "{\"success\":false,\"error\":\"state_save_failed\"}\n");
             goto out;
         }
     }
@@ -1530,13 +1530,13 @@ static void handle_start(
             tx_low_start_for_deadline(state.coin_deadline) < 0) {
             tx_low_stop_checked("cleanup START ulang sesi aktif");
             snprintf(response, response_size,
-                     "{\\"success\\":false,\\"error\\":\\"tx_low_not_ready\\"}\\n");
+                     "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
             goto out;
         }
     } else if (tx_low_control(TX_LOW_START) < 0) {
         tx_low_stop_checked("START gagal atau READY tidak tercapai");
         snprintf(response, response_size,
-                 "{\\"success\\":false,\\"error\\":\\"tx_low_not_ready\\"}\\n");
+                 "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
         goto out;
     }
 
