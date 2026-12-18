@@ -246,8 +246,8 @@ static void test_out_of_order_events_are_held(void)
 
     char events[320];
     snprintf(events, sizeof(events),
-             "{\\"id\\":2,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n"
-             "{\\"id\\":1,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n",
+             "{\"id\":2,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n"
+             "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now, now);
     write_text(PENDING_FILE, events);
 
@@ -272,9 +272,9 @@ static void test_ordered_replay_with_old_events(void)
 
     char events[480];
     snprintf(events, sizeof(events),
-             "{\\"id\\":1,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n"
-             "{\\"id\\":2,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n"
-             "{\\"id\\":3,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n",
+             "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n"
+             "{\"id\":2,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n"
+             "{\"id\":3,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now, now, now);
     write_text(PENDING_FILE, events);
 
