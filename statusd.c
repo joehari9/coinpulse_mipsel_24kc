@@ -185,7 +185,8 @@ static int validate_state(const PaymentState *s, int fields)
     long long units, duration;
 
     if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 || s->started_at < 0 ||
+        s->balance < 0 || s->balance % 500 != 0 ||
+        s->started_at < 0 ||
         s->expires_at < 0 || s->coin_deadline < 0 ||
         s->committed < 0 || s->committed > 2 ||
         s->paid_amount < 0 || s->committed_at < 0)
