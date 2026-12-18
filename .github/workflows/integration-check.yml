@@ -28,6 +28,7 @@ jobs:
         run: |
           set -eu
           sh -n theme_wifi_koin.sh
+          sh -n package/install.sh
           for script in init.d/statusd init.d/sse-paymentd init.d/paymentd; do
             sh -n "$script"
             test -x "$script"
@@ -55,7 +56,7 @@ jobs:
           ruby -e 'require "yaml"; ARGV.each { |f| YAML.load_file(f, aliases: true); puts "YAML OK: #{f}" }' .github/workflows/*.yml
 
   build-mips:
-    name: Compile OpenWrt MIPS binaries
+    name: Compile, package, and verify OpenWrt MIPS files
     needs: syntax-check
     runs-on: ubuntu-latest
     steps:
@@ -87,42 +88,76 @@ jobs:
           set -eu
           SDK="$PWD/$SDK_DIR"
           export STAGING_DIR="$SDK/staging_dir"
-
           CC=$(find "$SDK/staging_dir" -type f \
             -name 'mipsel-openwrt-linux-musl-gcc' | head -n 1)
-
           if [ -z "$CC" ]; then
             echo "MIPS compiler not found."
             exit 1
           fi
-
           mkdir -p dist
-
           for source in koin paymentd socket-test tx_low statusd; do
             echo "Compiling ${source}.c..."
             "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
               -o "dist/$source" "$source.c"
           done
-
           echo "OpenWrt target architecture:"
           readelf -h dist/koin | grep -E 'Class:|Data:|Machine:'
-
           for binary in dist/koin dist/paymentd dist/socket-test dist/tx_low dist/statusd; do
             file "$binary"
           done
-
           {
             echo "Target: OpenWrt 23.05.5"
             echo "Architecture: ramips/mt7620, mipsel_24kc"
-            echo "Compiler: $("$CC" --version | head -n 1)"
+            echo "Compiler: $(" $CC " --version | head -n 1)"
             echo "Commit: $GITHUB_SHA"
             echo "Built files: koin, paymentd, socket-test, tx_low, statusd"
           } > dist/BUILD-INFO.txt
 
-      - name: Upload MIPS binaries as artifact
+      - name: Assemble installation package
+        run: |
+          set -eu
+          PKG="dist/hotspot-koin-mini"
+          mkdir -p "$PKG/usr/bin" "$PKG/etc/init.d" "$PKG/root"
+          for name in koin paymentd socket-test tx_low statusd; do
+            install -m 0755 "dist/$name" "$PKG/usr/bin/$name"
+          done
+          for name in statusd sse-paymentd paymentd; do
+            install -m 0755 "init.d/$name" "$PKG/etc/init.d/$name"
+          done
+          install -m 0644 sse-server-paymentd.lua "$PKG/root/sse-server-paymentd.lua"
+          install -m 0644 package/install.sh "$PKG/install.sh"
+          cp dist/BUILD-INFO.txt "$PKG/BUILD-INFO.txt"
+          cat > "$PKG/README.txt" <<'EOF'
+          Hotspot Koin Mini - OpenWrt 23.05.5 ramips/mt7620 mipsel_24kc
+
+          Isi:
+            usr/bin/       koin, paymentd, socket-test, tx_low, statusd
+            etc/init.d/    statusd, sse-paymentd, paymentd
+            root/          sse-server-paymentd.lua
+            install.sh    installer dengan backup otomatis
+
+          Instalasi:
+            Ekstrak arsip, masuk ke direktori hotspot-koin-mini,
+            lalu jalankan: sh ./install.sh
+
+          Installer hanya memasang file dan membuat backup di /root.
+          Installer TIDAK mengaktifkan atau menjalankan layanan.
+          Pastikan IP/port pada init.d/sse-paymentd sesuai router sebelum aktivasi.
+          Paket ini ditujukan untuk router baru dengan konfigurasi SSE 10.10.10.1:8080.
+          Paket tidak menyertakan dependensi Lua/LuaSocket, konfigurasi uhttpd,
+          file webroot khusus, atau konfigurasi openNDS.
+          EOF
+          tar -czf dist/hotspot-koin-mini-mipsel-24kc.tar.gz -C dist hotspot-koin-mini
+          tar -tzf dist/hotspot-koin-mini-mipsel-24kc.tar.gz
+          test -s dist/hotspot-koin-mini-mipsel-24kc.tar.gz
+          sh -n "$PKG/install.sh"
+
+      - name: Upload binaries and installation archive
         uses: actions/upload-artifact@v4
         with:
           name: hotspot-koin-mini-mipsel-24kc
-          path: dist/*
+          path: |
+            dist/BUILD-INFO.txt
+            dist/hotspot-koin-mini-mipsel-24kc.tar.gz
           if-no-files-found: error
           retention-days: 14
