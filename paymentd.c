@@ -16,7 +16,7 @@
 #include <sys/types.h>
 #include <strings.h>
 
-#define SOCKET_FILE "/tmp/paymentd.sock"
+#define SOCKET_FILE "/tmp/payment-control.sock"
 #define SOCKET_BUFFER 512
 #define BAD_FILE "/tmp/coin-events.bad"
 #define EVENT_FILE   "/tmp/coin-events.log"
