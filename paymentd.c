@@ -981,6 +981,68 @@ static void unlock_payment_state(int fd)
 }
 
 
+/*
+ * Preflight the complete, well-formed pending queue before applying any
+ * state changes. Event IDs may have gaps (a sequence reservation can fail
+ * before append), but they must be strictly increasing in file order.
+ *
+ * Return 1 for a fully valid ordered queue, 0 when the existing processor
+ * should handle a malformed/partial record, and -1 for I/O or ordering
+ * failure. Always rewind the stream before returning.
+ */
+static int validate_pending_order(FILE *fp)
+{
+    char line[BUFFER_SIZE];
+    unsigned long long previous_id = 0;
+    int have_previous = 0;
+    int result = 1;
+
+    if (fseek(fp, 0, SEEK_SET) < 0)
+        return -1;
+    clearerr(fp);
+
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long long id;
+        long long timestamp, nominal;
+        int pulses;
+
+        if (!strchr(line, '\n') && !feof(fp)) {
+            result = 0;
+            break;
+        }
+
+        if (parse_event(line, &id, &timestamp, &nominal, &pulses) < 0) {
+            result = 0;
+            break;
+        }
+
+        (void)timestamp;
+        (void)nominal;
+        (void)pulses;
+
+        if (have_previous && id <= previous_id) {
+            fprintf(stderr,
+                    "Urutan event ID tidak valid: %llu setelah %llu. "
+                    "Pending ditahan tanpa perubahan saldo.\\n",
+                    id, previous_id);
+            result = -1;
+            break;
+        }
+
+        previous_id = id;
+        have_previous = 1;
+    }
+
+    if (ferror(fp))
+        result = -1;
+
+    clearerr(fp);
+    if (fseek(fp, 0, SEEK_SET) < 0)
+        return -1;
+
+    return result;
+}
+
 static int process_pending(void)
 {
     FILE *fp = fopen(PENDING_FILE, "r+");
@@ -1012,8 +1074,15 @@ static int process_pending(void)
     int pulses;
 
     int result = 0;
+    int order_check = validate_pending_order(fp);
 
-    while (1) {
+    if (order_check < 0) {
+        fprintf(stderr,
+                "Pending event order check failed; queue retained.\\n");
+        result = -1;
+    }
+
+    while (result == 0) {
         long line_start = ftell(fp);
 
         if (line_start < 0) {
