@@ -767,19 +767,36 @@ int main(int argc, char *argv[])
     }
 
     if (set_tx_break(fd) < 0) {
+        int clear_result;
+
         perror("Gagal mengaktifkan TX BREAK");
+        clear_result = clear_tx_break(fd);
+        if (clear_result < 0) {
+            perror("CRITICAL: gagal memastikan TX BREAK kembali normal");
+            fprintf(stderr,
+                    "PID file dipertahankan sebagai penanda kegagalan.\n");
+        }
         sigprocmask(SIG_SETMASK, &old_set, NULL);
         close(fd);
-        remove_pid_file();
+        if (clear_result == 0)
+            remove_pid_file();
         return 1;
     }
 
     if (create_ready_file() < 0) {
+        int clear_result;
+
         perror("Gagal membuat TX_LOW readiness file");
-        clear_tx_break(fd);
+        clear_result = clear_tx_break(fd);
+        if (clear_result < 0) {
+            perror("CRITICAL: gagal mengembalikan TX ke kondisi normal");
+            fprintf(stderr,
+                    "PID file dipertahankan sebagai penanda kegagalan.\n");
+        }
         sigprocmask(SIG_SETMASK, &old_set, NULL);
         close(fd);
-        remove_pid_file();
+        if (clear_result == 0)
+            remove_pid_file();
         return 1;
     }
 
@@ -817,22 +834,29 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (clear_tx_break(fd) < 0) {
-        perror("Gagal mengembalikan TX ke kondisi normal");
+    int clear_result = clear_tx_break(fd);
+
+    if (clear_result < 0) {
+        perror("CRITICAL: gagal mengembalikan TX ke kondisi normal");
+        fprintf(stderr,
+                "READY file dipertahankan sebagai penanda STOP gagal.\n");
         exit_status = 1;
     }
     else {
         printf("TXD kembali ke kondisi idle.\n");
         fflush(stdout);
+        remove_ready_file();
     }
-
-    remove_ready_file();
 
     if (close(fd) < 0) {
         perror("Gagal menutup port serial");
         exit_status = 1;
     }
 
+    /*
+     * Jika clear BREAK gagal, READY sengaja dipertahankan.
+     * stop_tx_low akan menolak menganggap kondisi ini aman.
+     */
     remove_pid_file();
 
     return exit_status;
