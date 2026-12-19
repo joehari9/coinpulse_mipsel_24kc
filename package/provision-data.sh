@@ -107,11 +107,19 @@ tmp_event_lock="$EVENT_LOCK.new"
 tmp_state_lock="$STATE_LOCK.new"
 tmp_marker="$MARKER.new"
 
+# Never overwrite or clean up leftovers from an earlier interrupted run.
+for temporary in "$tmp_state" "$tmp_seq" "$tmp_event" \
+                 "$tmp_event_lock" "$tmp_state_lock" "$tmp_marker"; do
+    ! path_present "$temporary" ||
+        fail "file sementara sudah ada: $temporary. Audit manual diperlukan."
+done
+
 cleanup() {
     rm -f "$tmp_state" "$tmp_seq" "$tmp_event" \
           "$tmp_event_lock" "$tmp_state_lock" "$tmp_marker"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 
 printf '%s\n' '{"active":0,"balance":0,"last_event_id":0,"started_at":0,"expires_at":0,"coin_deadline":0,"owner_ip":"-","owner_mac":"-","committed":0,"paid_amount":0,"committed_at":0}' > "$tmp_state"
 printf '0\n' > "$tmp_seq"
