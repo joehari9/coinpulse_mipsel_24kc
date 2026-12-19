@@ -889,7 +889,7 @@ static int validate_sequence_floor(unsigned long long last_event_id)
 
     errno = 0;
     sequence = strtoull(line, &end, 10);
-    if (errno == ERANGE || end == line || *end != '\n' || end[1] != '\\0') {
+    if (errno == ERANGE || end == line || *end != '\n' || end[1] != '\0') {
         fclose(fp);
         fprintf(stderr, "Event sequence harus satu baris angka kanonik; antrean ditahan.\n");
         return -1;
