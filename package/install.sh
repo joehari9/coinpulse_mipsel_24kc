@@ -8,6 +8,7 @@ BACKUP_DIR="/root/backup-hotspot-koin-$(date +%Y%m%d-%H%M%S)"
 BIN_DIR="$PACKAGE_ROOT/usr/bin"
 INIT_DIR="$PACKAGE_ROOT/etc/init.d"
 ROOT_DIR="$PACKAGE_ROOT/root"
+PROVISION_SCRIPT="$PACKAGE_ROOT/provision-data.sh"
 
 # Replace each destination atomically so a running daemon never sees
 # its executable truncated by a direct cp into the live path.
@@ -41,6 +42,7 @@ for name in statusd sse-paymentd paymentd; do
     [ -f "$INIT_DIR/$name" ] || { echo "ERROR: init script tidak ditemukan: $INIT_DIR/$name"; exit 1; }
 done
 [ -r "$ROOT_DIR/sse-server-paymentd.lua" ] || { echo "ERROR: SSE Lua script tidak ditemukan."; exit 1; }
+[ -r "$PROVISION_SCRIPT" ] || { echo "ERROR: provisioning script tidak ditemukan."; exit 1; }
 
 mkdir -p "$BACKUP_DIR"
 for name in koin paymentd socket-test tx_low statusd; do
@@ -50,6 +52,7 @@ for name in statusd sse-paymentd paymentd; do
     if [ -e "/etc/init.d/$name" ]; then cp -p "/etc/init.d/$name" "$BACKUP_DIR/init-$name"; fi
 done
 if [ -e /root/sse-server-paymentd.lua ]; then cp -p /root/sse-server-paymentd.lua "$BACKUP_DIR/sse-server-paymentd.lua"; fi
+if [ -e /root/provision-coinpulse-data.sh ]; then cp -p /root/provision-coinpulse-data.sh "$BACKUP_DIR/provision-coinpulse-data.sh"; fi
 
 for name in koin paymentd socket-test tx_low statusd; do
     atomic_copy "$BIN_DIR/$name" "/usr/bin/$name" 0755
@@ -58,9 +61,11 @@ for name in statusd sse-paymentd paymentd; do
     atomic_copy "$INIT_DIR/$name" "/etc/init.d/$name" 0755
 done
 atomic_copy "$ROOT_DIR/sse-server-paymentd.lua" /root/sse-server-paymentd.lua 0644
+atomic_copy "$PROVISION_SCRIPT" /root/provision-coinpulse-data.sh 0755
 mkdir -p /root/sse-webroot
 
 echo "Instalasi file selesai."
 echo "Backup: $BACKUP_DIR"
 echo "Layanan TIDAK di-enable dan TIDAK dijalankan."
+echo "Provisioning data bersifat manual: sh /root/provision-coinpulse-data.sh"
 echo "Periksa alamat IP/port pada init.d/sse-paymentd sebelum aktivasi."
