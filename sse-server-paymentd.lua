@@ -2,11 +2,13 @@ local socket = require("socket")
 local unix = require("socket.unix")
 io.stdout:setvbuf("no")
 
-local HOST = "10.10.10.1"
-local PORT = 8080
+local HOST = os.getenv("SSE_HOST") or "10.10.10.1"
+local PORT = tonumber(os.getenv("SSE_PORT")) or 8080
+local POLL_INTERVAL = tonumber(os.getenv("SSE_POLL_INTERVAL")) or 0.5
+local HEARTBEAT_INTERVAL = tonumber(os.getenv("SSE_HEARTBEAT_INTERVAL")) or 15
 local MAX_CLIENTS = 32
 local HEADER_TIMEOUT = 10
-local STATUSD_SOCKET = "/tmp/paymentd.sock"
+local STATUSD_SOCKET = os.getenv("SSE_STATUSD_SOCKET") or "/tmp/paymentd.sock"
 
 local clients = {}
 local server, err = socket.bind(HOST, PORT)
@@ -285,7 +287,7 @@ while true do
         end
 
         if now >= next_poll then
-            next_poll = now + 0.5
+            next_poll = now + POLL_INTERVAL
 
             local data, err = read_statusd()
 
@@ -312,7 +314,7 @@ while true do
             end
         end
 
-        if now - last_heartbeat >= 15 then
+        if now - last_heartbeat >= HEARTBEAT_INTERVAL then
             last_heartbeat = now
 
             for _, c in pairs(clients) do
