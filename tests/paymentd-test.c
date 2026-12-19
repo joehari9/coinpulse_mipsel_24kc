@@ -469,7 +469,7 @@ static void test_pending_id_cannot_exceed_sequence(void)
     CHECK(save_state(&state) == 0,
           "prepare state before a potentially reused pending event ID");
     write_event(6, now, 500);
-    write_text(SEQ_FILE, "5\\n");
+    write_text(SEQ_FILE, "5\n");
 
     CHECK(process_pending() < 0,
           "pending event ID above stored sequence is rejected");
