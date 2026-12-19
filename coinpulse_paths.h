@@ -57,9 +57,9 @@ static inline int coinpulse_sync_parent(const char *path)
     if (!slash) {
         strcpy(parent, ".");
     } else if (slash == parent) {
-        slash[1] = '\\0';
+        slash[1] = '\0';
     } else {
-        *slash = '\\0';
+        *slash = '\0';
     }
 
     fd = open(parent, O_RDONLY);
