@@ -14,6 +14,7 @@ static int test_worker_ready;
 static int test_fail_rename;
 static int test_fail_pending_unlink;
 static int test_fail_directory_fsync;
+static int test_fail_directory_fsync_after;
 static int test_fail_file_fsync;
 static int test_start_for_calls;
 static long long test_last_start_for_seconds;
@@ -121,6 +122,14 @@ static int paymentd_test_fsync(int fd)
     struct stat st;
 
     if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
+        test_fail_directory_fsync_after > 0) {
+        test_fail_directory_fsync_after--;
+        if (test_fail_directory_fsync_after == 0) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
         test_fail_directory_fsync) {
         test_fail_directory_fsync = 0;
         errno = EIO;
@@ -166,6 +175,7 @@ static void reset_runtime(void)
     test_fail_rename = 0;
     test_fail_pending_unlink = 0;
     test_fail_directory_fsync = 0;
+    test_fail_directory_fsync_after = 0;
     test_fail_file_fsync = 0;
     test_start_for_calls = 0;
     test_last_start_for_seconds = 0;
@@ -465,6 +475,41 @@ static void test_pending_replay_after_unlink_failure(void)
           "replay does not credit the same event twice");
     CHECK(!exists(PENDING_FILE),
           "pending file is removed after successful replay");
+}
+
+static void test_pending_unlink_directory_fsync_failure_replay(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    CHECK(save_state(&state) == 0,
+          "prepare active session for pending unlink directory-sync test");
+    write_event(1, now, 500);
+
+    /*
+     * process_pending performs three directory syncs before removing the
+     * pending name: initial guard reconciliation, save guard reconciliation,
+     * and state-file rename. Fail the fourth sync, after unlink(PENDING_FILE).
+     */
+    test_fail_directory_fsync_after = 4;
+    CHECK(process_pending() < 0,
+          "pending removal reports a parent-directory fsync failure");
+    CHECK(!exists(PENDING_FILE),
+          "pending name may already be absent when directory fsync fails");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "durable payment state records the credited event before pending unlink");
+
+    /* Model a power-loss rollback where the un-synced pending name reappears. */
+    write_event(1, now, 500);
+    CHECK(process_pending() == 0,
+          "replayed pending after uncertain unlink is consumed safely");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "resurrected pending event cannot credit the balance twice");
+    CHECK(!exists(PENDING_FILE),
+          "resurrected pending is removed after successful directory sync");
 }
 
 static void test_directory_fsync_failure_replay(void)
@@ -1040,6 +1085,9 @@ int main(void)
     CHECK(save_state(&state) == 0, "create baseline state for event tests");
     test_queue_rotation_recovery_after_rename();
     test_pending_replay_after_unlink_failure();
+    reset_runtime();
+    test_pending_unlink_directory_fsync_failure_replay();
+
     reset_runtime();
     test_directory_fsync_failure_replay();
     reset_runtime();
