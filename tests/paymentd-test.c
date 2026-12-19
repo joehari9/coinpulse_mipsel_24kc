@@ -306,8 +306,30 @@ static void test_directory_fsync_failure_replay(void)
           "pending is removed only after replay and directory sync succeed");
 }
 
+static void test_file_fsync_failure(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare baseline state for file fsync failure test");
+
+    state.balance = 500;
+    test_fail_file_fsync = 1;
+    CHECK(save_state(&state) < 0,
+          "file fsync failure prevents state replacement");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 && loaded.balance == 0,
+          "old state remains intact when temporary state file fsync fails");
+}
+
 static void test_state_save_failure(void)
 {
+    PaymentState baseline = active_fixture();
+    baseline.balance = 500;
+    baseline.last_event_id = 1;
+    CHECK(save_state(&baseline) == 0,
+          "prepare previously committed event state for rename failure test");
+
     long long now = (long long)time(NULL);
     write_event(2, now, 500);
     test_fail_rename = 1;
@@ -567,6 +589,8 @@ int main(void)
     test_pending_replay_after_unlink_failure();
     reset_runtime();
     test_directory_fsync_failure_replay();
+    reset_runtime();
+    test_file_fsync_failure();
     reset_runtime();
     test_state_save_failure();
     test_out_of_order_events_are_held();
