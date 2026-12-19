@@ -56,6 +56,37 @@ static int bind_test_socket(void)
     return fd;
 }
 
+static void test_busy_state_lock_fails_closed(void)
+{
+    static const char state_data[] =
+        "{\"active\":0,\"balance\":500,\"last_event_id\":1,"
+        "\"started_at\":0,\"expires_at\":0,\"coin_deadline\":0,"
+        "\"owner_ip\":\"-\",\"owner_mac\":\"-\","
+        "\"committed\":0,\"paid_amount\":0,\"committed_at\":0}\n";
+    FILE *fp = fopen(STATE_FILE, "w");
+    CHECK(fp != NULL, "create a valid state fixture for lock-timeout test");
+    if (!fp)
+        return;
+    fputs(state_data, fp);
+    fclose(fp);
+
+    int lockfd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    CHECK(lockfd >= 0, "open isolated state lock fixture");
+    if (lockfd < 0)
+        return;
+    CHECK(flock(lockfd, LOCK_EX) == 0,
+          "hold exclusive state lock to simulate a delayed writer");
+
+    PaymentState state;
+    CHECK(read_state(&state) < 0,
+          "statusd fails closed instead of waiting indefinitely for a busy state lock");
+
+    flock(lockfd, LOCK_UN);
+    close(lockfd);
+    CHECK(read_state(&state) == 0 && state.balance == 500,
+          "statusd resumes valid STATUS reads after the state lock is released");
+}
+
 static void test_statusd_single_instance_lock(void)
 {
     int first = acquire_daemon_lock();
@@ -133,6 +164,7 @@ int main(void)
 {
     PaymentState s;
     mkdir("test-runtime", 0700);
+    test_busy_state_lock_fails_closed();
     test_statusd_single_instance_lock();
     test_stale_socket_recovery();
     test_live_socket_is_preserved();
@@ -140,6 +172,7 @@ int main(void)
     unlink(SOCKET_FILE);
     unlink(DAEMON_LOCK_FILE);
     unlink(STATE_FILE);
+    unlink(STATE_LOCK_FILE);
     CHECK(read_state(&s) < 0,
           "missing payment state is reported unavailable, not zero balance");
 
