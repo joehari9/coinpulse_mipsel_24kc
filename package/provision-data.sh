@@ -103,7 +103,7 @@ chmod 0700 "$DATA_DIR"
 # Stage all initial files inside a private directory created atomically.
 # A stale path or symlink at this name makes mkdir fail; cleanup can only
 # remove the directory created by this invocation.
-tmp_dir="$DATA_DIR/.provision.$"
+tmp_dir="$DATA_DIR/.provision.${PPID}"
 mkdir "$tmp_dir" || fail "direktori staging sudah ada/tidak dapat dibuat: $tmp_dir"
 
 tmp_state="$tmp_dir/payment-session.json"
