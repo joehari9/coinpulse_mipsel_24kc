@@ -159,6 +159,69 @@ static void test_durable_event_intent_recovery(Config *cfg)
     unlink(cfg->intent_file); unlink(cfg->seq_file);
 }
 
+
+static void test_durable_event_intent_conflict_cases(Config *cfg)
+{
+    const char *event = "{\"id\":2,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n";
+    const char *conflict = "{\"id\":2,\"time\":1700000000,\"nominal\":1000,\"pulsa\":2}\n";
+    struct stat st;
+
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file); unlink(cfg->intent_temp_file);
+    write_sequence(cfg->seq_file, "2\n");
+    write_sequence(cfg->intent_file, event);
+    write_sequence(cfg->intent_temp_file, event);
+    CHECK(recover_event_intent_locked(cfg) < 0,
+          "simultaneous intent and temp files fail closed");
+    CHECK(access(cfg->intent_file, F_OK) == 0 &&
+          access(cfg->intent_temp_file, F_OK) == 0,
+          "both intent records are preserved for manual audit");
+
+    unlink(cfg->intent_temp_file); unlink(cfg->event_file);
+    write_sequence(cfg->intent_file, event);
+    write_sequence(cfg->event_file, conflict);
+    CHECK(recover_event_intent_locked(cfg) < 0,
+          "same event ID with a different payload fails closed");
+    CHECK(access(cfg->intent_file, F_OK) == 0,
+          "conflicting intent remains available for audit");
+
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    write_sequence(cfg->event_file, event);
+    write_sequence(cfg->pending_file, event);
+    CHECK(recover_event_intent_locked(cfg) < 0,
+          "duplicate exact event across active and pending queues fails closed");
+    CHECK(access(cfg->intent_file, F_OK) == 0,
+          "duplicate-event intent is not discarded");
+
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    write_sequence(cfg->event_file,
+                   "{\"id\":2,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}");
+    CHECK(recover_event_intent_locked(cfg) == 0,
+          "complete event missing newline is repaired during intent recovery");
+    FILE *fp = fopen(cfg->event_file, "r");
+    char line[256] = {0};
+    int repaired = fp && fgets(line, sizeof(line), fp) &&
+                   strcmp(line, event) == 0;
+    if (fp) fclose(fp);
+    CHECK(repaired, "repaired event remains byte-exact and newline terminated");
+    CHECK(access(cfg->intent_file, F_OK) < 0,
+          "intent is cleared after repaired event is verified");
+
+    unlink(cfg->event_file); unlink(cfg->intent_file);
+    write_sequence(cfg->seq_file, "2\n");
+    write_sequence("test-runtime/intent-target", event);
+    CHECK(symlink("test-runtime/intent-target", cfg->intent_file) == 0,
+          "create intent symlink fixture");
+    CHECK(recover_event_intent_locked(cfg) < 0,
+          "symlink at intent path fails closed");
+    CHECK(lstat(cfg->intent_file, &st) == 0 && S_ISLNK(st.st_mode),
+          "unsafe intent symlink is preserved, not followed or removed");
+
+    unlink(cfg->intent_file); unlink(cfg->intent_temp_file);
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink("test-runtime/intent-target");
+}
+
 int main(void)
 {
     mkdir("test-runtime", 0700);
