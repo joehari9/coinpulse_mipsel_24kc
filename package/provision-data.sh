@@ -24,10 +24,10 @@ path_present() {
     [ -e "$1" ] || [ -L "$1" ]
 }
 
-[ ! -L /etc/coinpulse ] ||
-    fail "/etc/coinpulse adalah symlink; provisioning dibatalkan."
-if [ -e /etc/coinpulse ] && [ ! -d /etc/coinpulse ]; then
-    fail "/etc/coinpulse bukan direktori."
+[ ! -L "$DATA_PARENT" ] ||
+    fail "$DATA_PARENT adalah symlink; provisioning dibatalkan."
+if [ -e "$DATA_PARENT" ] && [ ! -d "$DATA_PARENT" ]; then
+    fail "$DATA_PARENT bukan direktori."
 fi
 
 [ ! -L "$DATA_DIR" ] ||
