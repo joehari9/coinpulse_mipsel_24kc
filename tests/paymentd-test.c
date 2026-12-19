@@ -25,6 +25,7 @@ static int paymentd_test_fsync(int fd);
 
 #define SOCKET_FILE "test-runtime/payment-control.sock"
 #define DAEMON_LOCK_FILE "test-runtime/paymentd.lock"
+#define PAYMENTD_READY_LOCK_FILE "test-runtime/paymentd-ready.lock"
 #define BAD_FILE "test-runtime/coin-events.bad"
 #define EVENT_FILE "test-runtime/coin-events.log"
 #define PENDING_FILE "test-runtime/coin-events.pending"
@@ -844,6 +845,24 @@ static void test_startup_recovery_flushes_coin_event_before_deadline(void)
           "startup recovery consumes pending event and recreates the live queue");
 }
 
+
+static void test_paymentd_readiness_lock_lifecycle(void)
+{
+    int first = acquire_ready_lock();
+    CHECK(first >= 0,
+          "paymentd acquires readiness lock after startup recovery and socket setup");
+    int second = acquire_ready_lock();
+    CHECK(second < 0,
+          "a second readiness owner cannot claim an already-held readiness lock");
+    if (first >= 0)
+        close(first);
+    int third = acquire_ready_lock();
+    CHECK(third >= 0,
+          "readiness lock becomes available after paymentd releases it");
+    if (third >= 0)
+        close(third);
+}
+
 static void test_daemon_single_instance_lock(void)
 {
     int first = acquire_daemon_lock();
@@ -867,6 +886,7 @@ static void test_daemon_single_instance_lock(void)
 int main(void)
 {
     test_shutdown_signal_interrupts_accept();
+    test_paymentd_readiness_lock_lifecycle();
     reset_runtime();
     test_daemon_single_instance_lock();
 
