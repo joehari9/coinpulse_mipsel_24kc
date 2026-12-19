@@ -419,7 +419,7 @@ static int remove_stale_socket(void)
     if (unlink(SOCKET_FILE) < 0)
         return -1;
 
-    fprintf(stderr, "Socket sisa yang tidak aktif dibersihkan: %s\\n",
+    fprintf(stderr, "Socket sisa yang tidak aktif dibersihkan: %s\n",
             SOCKET_FILE);
     return 0;
 }
@@ -429,7 +429,7 @@ static int setup_socket(void)
     struct sockaddr_un addr;
 
     if (remove_stale_socket() < 0) {
-        fprintf(stderr, "Socket aktif atau path tidak aman; tidak dihapus: %s\\n",
+        fprintf(stderr, "Socket aktif atau path tidak aman; tidak dihapus: %s\n",
                 SOCKET_FILE);
         return -1;
     }
