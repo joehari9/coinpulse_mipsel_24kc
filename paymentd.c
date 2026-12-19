@@ -857,7 +857,8 @@ static int parse_event(
  * lama dan ID baru dapat bertabrakan dengan event yang sudah dikreditkan.
  * Pemanggil memegang event lock dan state lock.
  */
-static int validate_sequence_floor(unsigned long long last_event_id)
+static int validate_sequence_floor(unsigned long long last_event_id,
+                                   unsigned long long *sequence_out)
 {
     FILE *fp = fopen(SEQ_FILE, "r");
     char line[64];
@@ -902,6 +903,9 @@ static int validate_sequence_floor(unsigned long long last_event_id)
         return -1;
     }
     fclose(fp);
+
+    if (sequence_out)
+        *sequence_out = sequence;
 
     if (sequence < last_event_id) {
         fprintf(stderr,
@@ -1045,7 +1049,7 @@ static void unlock_payment_state(int fd)
  * should handle a malformed/partial record, and -1 for I/O or ordering
  * failure. Always rewind the stream before returning.
  */
-static int validate_pending_order(FILE *fp)
+static int validate_pending_order(FILE *fp, unsigned long long sequence)
 {
     char line[BUFFER_SIZE];
     unsigned long long previous_id = 0;
@@ -1074,6 +1078,15 @@ static int validate_pending_order(FILE *fp)
         (void)timestamp;
         (void)nominal;
         (void)pulses;
+
+        if (id > sequence) {
+            fprintf(stderr,
+                    "Pending event ID %llu melebihi sequence tersimpan %llu. "
+                    "Pending ditahan tanpa perubahan saldo.\\n",
+                    id, sequence);
+            result = -1;
+            break;
+        }
 
         if (have_previous && id <= previous_id) {
             fprintf(stderr,
@@ -1122,7 +1135,8 @@ static int process_pending(void)
         return -1;
     }
 
-    if (validate_sequence_floor(state.last_event_id) < 0) {
+    unsigned long long sequence = 0;
+    if (validate_sequence_floor(state.last_event_id, &sequence) < 0) {
         fclose(fp);
         unlock_payment_state(lockfd);
         return -1;
@@ -1135,7 +1149,7 @@ static int process_pending(void)
     int pulses;
 
     int result = 0;
-    int order_check = validate_pending_order(fp);
+    int order_check = validate_pending_order(fp, sequence);
 
     if (order_check < 0) {
         fprintf(stderr,
