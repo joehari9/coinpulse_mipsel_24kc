@@ -521,6 +521,8 @@ static void test_state_temp_symlink_is_not_followed(void)
 
     CHECK(save_state(&state) < 0,
           "state writer refuses a pre-existing temporary symlink");
+    CHECK(!state_guard_is_open() && !test_worker_ready,
+          "unsafe state temp closes the persistent guard and stops TX_LOW");
 
     FILE *fp = fopen("test-runtime/state-temp-target", "r");
     char value[32] = {0};
