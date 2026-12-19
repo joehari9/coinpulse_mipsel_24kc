@@ -268,6 +268,43 @@ static void test_uncertain_state_sync_keeps_worker_blocked(void)
           "successful later directory sync safely reconciles the guard");
 }
 
+
+static void test_recovery_respects_uncertain_guard(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare active state before startup guard recovery test");
+    write_text(STATE_GUARD_FILE, "BLOCKED_");
+    test_worker_ready = 1;
+    test_fail_directory_fsync = 1;
+
+    CHECK(recover_tx_low() < 0 && !test_worker_ready,
+          "startup recovery keeps TX_LOW stopped while guard reconciliation fails");
+    CHECK(!state_guard_is_open(),
+          "failed startup reconciliation preserves the blocked guard");
+
+    CHECK(recover_tx_low() == 0 && test_worker_ready,
+          "startup recovery resumes only after state directory sync succeeds");
+}
+
+static void test_health_check_respects_uncertain_guard(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare active state before periodic guard test");
+    write_text(STATE_GUARD_FILE, "BLOCKED_");
+    test_worker_ready = 1;
+    test_fail_directory_fsync = 1;
+
+    CHECK(ensure_active_tx_low() < 0 && !test_worker_ready,
+          "periodic health check stops worker when guard cannot reconcile");
+    CHECK(!state_guard_is_open(),
+          "periodic health check leaves uncertain guard closed");
+
+    CHECK(ensure_active_tx_low() == 0 && test_worker_ready,
+          "periodic health check resumes only after successful reconciliation");
+}
+
 static void test_shutdown_signal_interrupts_accept(void)
 {
     struct sigaction current;
@@ -933,6 +970,10 @@ int main(void)
     test_guard_blocks_worker_activation();
     reset_runtime();
     test_uncertain_state_sync_keeps_worker_blocked();
+    reset_runtime();
+    test_recovery_respects_uncertain_guard();
+    reset_runtime();
+    test_health_check_respects_uncertain_guard();
     reset_runtime();
     test_shutdown_signal_interrupts_accept();
     reset_runtime();
