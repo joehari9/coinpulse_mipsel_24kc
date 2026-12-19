@@ -49,6 +49,8 @@ static int paymentd_test_fsync(int fd);
 
 static int failures;
 
+static void write_text(const char *path, const char *text);
+
 #define CHECK(condition, message) do { \
     if (!(condition)) { \
         fprintf(stderr, "FAIL: %s (line %d)\n", message, __LINE__); \
