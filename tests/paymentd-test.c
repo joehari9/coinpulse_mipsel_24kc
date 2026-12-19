@@ -785,6 +785,45 @@ static void test_startup_recovery(void)
           "recovery initializes the reconciliation marker");
 }
 
+static void test_startup_recovery_flushes_coin_event_before_deadline(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    long long original_deadline = state.coin_deadline;
+    char event[160];
+    PaymentState loaded;
+
+    CHECK(save_state(&state) == 0,
+          "prepare active session before startup event recovery");
+
+    snprintf(event, sizeof(event),
+             "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\\n",
+             now);
+    write_text(EVENT_FILE, event);
+    write_text(SEQ_FILE, "1\\n");
+    test_worker_ready = 0;
+
+    CHECK(recover_tx_low() == 0,
+          "startup recovery flushes queued coin event before restoring TX_LOW");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "startup recovery credits the queued coin exactly once");
+    CHECK(loaded.coin_deadline > original_deadline &&
+          loaded.coin_deadline >= now + coin_window_duration - 1,
+          "startup recovery uses the deadline extended by the queued coin");
+    CHECK(test_worker_ready,
+          "startup recovery leaves TX_LOW READY after event reconciliation");
+    CHECK(test_start_for_calls >= 2 &&
+          test_last_start_for_seconds > 0 &&
+          test_last_start_for_seconds <= coin_window_duration &&
+          test_last_start_for_seconds >= coin_window_duration - 2,
+          "final TX_LOW start uses the remaining extended deadline, not a fresh unrelated window");
+    CHECK(tx_low_reconciled_valid && tx_low_reconciled_event_id == 1,
+          "startup recovery reconciliation marker includes the recovered event");
+    CHECK(!exists(PENDING_FILE) && exists(EVENT_FILE),
+          "startup recovery consumes pending event and recreates the live queue");
+}
+
 int main(void)
 {
     reset_runtime();
@@ -839,6 +878,9 @@ int main(void)
 
     reset_runtime();
     test_startup_recovery();
+
+    reset_runtime();
+    test_startup_recovery_flushes_coin_event_before_deadline();
 
     if (failures) {
         fprintf(stderr, "\n%d test(s) failed.\n", failures);
