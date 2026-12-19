@@ -52,13 +52,6 @@
         if (node) node.textContent = text || "";
     }
 
-    function stopEvents() {
-        if (eventSource) {
-            eventSource.close();
-            eventSource = null;
-        }
-    }
-
     function stopCountdown() {
         if (countdownTimer !== null) {
             window.clearInterval(countdownTimer);
