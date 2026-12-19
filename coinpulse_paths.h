@@ -19,6 +19,12 @@
 #ifndef PENDING_FILE
 #define PENDING_FILE COINPULSE_DATA_DIR "/coin-events.pending"
 #endif
+#ifndef INTENT_FILE
+#define INTENT_FILE COINPULSE_DATA_DIR "/coin-event.intent"
+#endif
+#ifndef INTENT_TEMP_FILE
+#define INTENT_TEMP_FILE COINPULSE_DATA_DIR "/coin-event.intent.tmp"
+#endif
 #ifndef BAD_FILE
 #define BAD_FILE COINPULSE_DATA_DIR "/coin-events.bad"
 #endif

@@ -27,6 +27,10 @@ typedef struct {
     char event_file[128];
     char seq_file[128];
     char lock_file[128];
+    char intent_file[128];
+    char intent_temp_file[128];
+    char pending_file[128];
+    char bad_file[128];
     int baudrate;
     int jeda_ms;
     long long nominal[SLOT_KOIN];
@@ -104,6 +108,10 @@ static void config_default(Config *c)
 
     snprintf(c->lock_file, sizeof(c->lock_file),
              LOCK_FILE);
+    snprintf(c->intent_file, sizeof(c->intent_file), INTENT_FILE);
+    snprintf(c->intent_temp_file, sizeof(c->intent_temp_file), INTENT_TEMP_FILE);
+    snprintf(c->pending_file, sizeof(c->pending_file), PENDING_FILE);
+    snprintf(c->bad_file, sizeof(c->bad_file), BAD_FILE);
 
     c->baudrate = 1200;
     c->jeda_ms = 400;
@@ -238,7 +246,9 @@ static int load_config(Config *c)
 
     if (!c->port[0] || !c->json_file[0] ||
         !c->event_file[0] || !c->seq_file[0] ||
-        !c->lock_file[0]) {
+        !c->lock_file[0] || !c->intent_file[0] ||
+        !c->intent_temp_file[0] || !c->pending_file[0] ||
+        !c->bad_file[0]) {
         fprintf(stderr, "Konfigurasi path kosong\n");
         return -1;
     }
@@ -546,6 +556,214 @@ static int recover_event_tail(int event_fd, const char *bad_path)
     return 0;
 }
 
+
+/* Durable event intent helpers. Caller holds the shared event lock. */
+static int intent_path_state(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) == 0)
+        return 1;
+    return errno == ENOENT ? 0 : -1;
+}
+
+static int read_intent_record(const char *path, char *record, size_t cap,
+                              unsigned long long *id)
+{
+    struct stat st;
+    int fd;
+    FILE *fp;
+    int extra;
+    size_t n;
+
+    if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return -1;
+    fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        return -1;
+    }
+    if (!fgets(record, (int)cap, fp)) {
+        fclose(fp);
+        errno = EINVAL;
+        return -1;
+    }
+    n = strlen(record);
+    extra = fgetc(fp);
+    if (n < 2 || record[n - 1] != '\n' || extra != EOF || ferror(fp)) {
+        fclose(fp);
+        errno = EINVAL;
+        return -1;
+    }
+    if (fclose(fp) != 0)
+        return -1;
+    if (!event_tail_is_complete(record, n - 1) ||
+        sscanf(record, "{\"id\":%llu,", id) != 1 || *id == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+static int intent_record_count(const char *path, const char *record,
+                               unsigned long long wanted_id, int *count)
+{
+    FILE *fp = fopen(path, "r");
+    char line[256];
+    if (!fp)
+        return errno == ENOENT ? 0 : -1;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long long id = 0;
+        if (sscanf(line, "{\"id\":%llu,", &id) == 1 &&
+            id == wanted_id) {
+            if (strcmp(line, record) != 0) {
+                fclose(fp);
+                errno = EEXIST;
+                return -1;
+            }
+            (*count)++;
+        }
+    }
+    int failed = ferror(fp);
+    fclose(fp);
+    return failed ? -1 : 0;
+}
+
+static int append_intent_record(const Config *c, const char *record)
+{
+    int fd = open(c->event_file,
+                  O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    int result;
+    if (fd < 0)
+        return -1;
+    if (recover_event_tail(fd, c->bad_file) < 0) {
+        close(fd);
+        return -1;
+    }
+    result = write_all(fd, record, strlen(record));
+    if (result == 0 && fsync(fd) < 0)
+        result = -1;
+    if (close(fd) < 0)
+        result = -1;
+    if (result == 0 && coinpulse_sync_parent(c->event_file) < 0)
+        result = -1;
+    return result;
+}
+
+static int create_event_intent_locked(const Config *c, const char *record)
+{
+    int fd = open(c->intent_temp_file,
+                  O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    int result;
+    if (fd < 0)
+        return -1;
+    result = write_all(fd, record, strlen(record));
+    if (result == 0 && fsync(fd) < 0)
+        result = -1;
+    if (close(fd) < 0)
+        result = -1;
+    /* Never unlink a failed temp: it may contain the only complete intent. */
+    if (result < 0)
+        return -1;
+    if (rename(c->intent_temp_file, c->intent_file) < 0)
+        return -1;
+    return coinpulse_sync_parent(c->intent_file);
+}
+
+static int recover_event_intent_locked(const Config *c)
+{
+    int temp_state = intent_path_state(c->intent_temp_file);
+    int intent_state = intent_path_state(c->intent_file);
+    char record[256];
+    unsigned long long id = 0;
+    long long sequence = -1;
+    int count = 0;
+
+    if (temp_state < 0 || intent_state < 0)
+        return -1;
+    if (temp_state && intent_state) {
+        fprintf(stderr, "Intent dan temp sama-sama ada; audit manual.\\n");
+        errno = EEXIST;
+        return -1;
+    }
+    if (temp_state) {
+        if (read_intent_record(c->intent_temp_file, record,
+                               sizeof(record), &id) < 0) {
+            fprintf(stderr, "Intent temp parsial/rusak; dipertahankan.\\n");
+            return -1;
+        }
+        if (rename(c->intent_temp_file, c->intent_file) < 0 ||
+            coinpulse_sync_parent(c->intent_file) < 0)
+            return -1;
+        intent_state = 1;
+    }
+    if (!intent_state)
+        return 0;
+
+    if (read_intent_record(c->intent_file, record, sizeof(record), &id) < 0)
+        return -1;
+    if (baca_sequence(c, &sequence) < 0)
+        return -1;
+    if (sequence != (long long)id && sequence != (long long)id - 1) {
+        fprintf(stderr, "Sequence tidak cocok dengan intent; audit manual.\\n");
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (intent_record_count(c->event_file, record, id, &count) < 0 ||
+        intent_record_count(c->pending_file, record, id, &count) < 0 ||
+        count > 1) {
+        fprintf(stderr, "Event intent konflik/duplikat; queue ditahan.\\n");
+        errno = EEXIST;
+        return -1;
+    }
+    if (count == 0) {
+        if (sequence == (long long)id - 1 &&
+            simpan_sequence(c, (long long)id) < 0)
+            return -1;
+        if (append_intent_record(c, record) < 0)
+            return -1;
+        count = 0;
+        if (intent_record_count(c->event_file, record, id, &count) < 0 ||
+            count != 1)
+            return -1;
+    } else if (sequence < (long long)id) {
+        fprintf(stderr, "Sequence tertinggal dari event; audit manual.\\n");
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (unlink(c->intent_file) < 0 ||
+        coinpulse_sync_parent(c->intent_file) < 0)
+        return -1;
+    fprintf(stderr, "Intent event %llu direkonsiliasi.\\n", id);
+    return 0;
+}
+
+static int recover_event_intent_startup(const Config *c)
+{
+    int lockfd = open(c->lock_file, O_CREAT | O_RDWR, 0600);
+    int result;
+    if (lockfd < 0)
+        return -1;
+    while (flock(lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        close(lockfd);
+        return -1;
+    }
+    result = recover_event_intent_locked(c);
+    if (flock(lockfd, LOCK_UN) < 0)
+        result = -1;
+    if (close(lockfd) < 0)
+        result = -1;
+    return result;
+}
+
 /*
  * Mencatat satu event.
  * Lock yang sama wajib digunakan backend.
@@ -573,6 +791,10 @@ static int catat_event(const Config *c,
 
     long long id = 0;
 
+    if (recover_event_intent_locked(c) < 0 ||
+        intent_path_state(c->intent_file) != 0 ||
+        intent_path_state(c->intent_temp_file) != 0)
+        goto gagal;
     if (baca_sequence(c, &id) != 0)
         goto gagal;
 
@@ -583,55 +805,30 @@ static int catat_event(const Config *c,
 
     id++;
 
-    /*
-     * Reservasi ID terlebih dahulu.
-     * Jika penulisan event gagal, ID boleh terlewat,
-     * tetapi tidak akan digunakan ulang.
-     */
-    if (simpan_sequence(c, id) != 0)
-        goto gagal;
-
     char event[256];
-
     int len = snprintf(event, sizeof(event),
         "{\"id\":%lld,\"time\":%lld,"
         "\"nominal\":%lld,\"pulsa\":%d}\n",
         id, (long long)time(NULL), nominal, pulsa);
-
-    if (len < 0 || len >= (int)sizeof(event)) {
-        fprintf(stderr, "Data event terlalu panjang\n");
+    if (len < 0 || len >= (int)sizeof(event))
         goto gagal;
-    }
 
-    int fd = open(c->event_file,
-                  O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
-
-    if (fd < 0) {
-        perror("Gagal membuka event log");
+    /* Intent is durable before sequence reservation and event append. */
+    if (create_event_intent_locked(c, event) < 0 ||
+        simpan_sequence(c, id) != 0 ||
+        append_intent_record(c, event) < 0)
         goto gagal;
-    }
 
-    if (recover_event_tail(fd, BAD_FILE) < 0) {
-        perror("Gagal memulihkan ekor event log");
-        close(fd);
+    int verified = 0;
+    if (intent_record_count(c->event_file, event,
+                            (unsigned long long)id, &verified) < 0 ||
+        intent_record_count(c->pending_file, event,
+                            (unsigned long long)id, &verified) < 0 ||
+        verified != 1)
         goto gagal;
-    }
-
-    int ok = write_all(fd, event, (size_t)len);
-
-    if (ok == 0 && fsync(fd) != 0)
-        ok = -1;
-
-    if (close(fd) != 0)
-        ok = -1;
-
-    if (ok == 0 && coinpulse_sync_parent(c->event_file) < 0)
-        ok = -1;
-
-    if (ok != 0) {
-        perror("Gagal menulis event atau menyinkronkan direktori");
+    if (unlink(c->intent_file) < 0 ||
+        coinpulse_sync_parent(c->intent_file) < 0)
         goto gagal;
-    }
 
     *hasil_id = id;
 
@@ -771,6 +968,11 @@ int main(void)
 
     if (load_config(&cfg) != 0)
         return 1;
+
+    if (recover_event_intent_startup(&cfg) < 0) {
+        fprintf(stderr, "Startup dihentikan: intent event perlu pemulihan/audit.\\n");
+        return 1;
+    }
 
     int fd = buka_serial(&cfg);
 

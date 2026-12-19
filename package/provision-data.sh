@@ -12,6 +12,8 @@ EVENT_FILE="$DATA_DIR/coin-events.log"
 EVENT_LOCK="$DATA_DIR/coin-events.lock"
 STATE_LOCK="$DATA_DIR/payment-state.lock"
 STATE_GUARD="$DATA_DIR/payment-state.guard"
+INTENT_FILE="$DATA_DIR/coin-event.intent"
+INTENT_TEMP_FILE="$DATA_DIR/coin-event.intent.tmp"
 
 fail() {
     echo "ERROR: $*" >&2
@@ -65,7 +67,7 @@ if path_present "$MARKER"; then
         [ -f "$required" ] && [ ! -L "$required" ] ||
             fail "marker provisioning ada tetapi file wajib hilang/tidak reguler: $required"
     done
-    for optional in "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad"; do
+    for optional in "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" "$INTENT_FILE" "$INTENT_TEMP_FILE"; do
         if path_present "$optional"; then
             [ -f "$optional" ] && [ ! -L "$optional" ] ||
                 fail "file antrean opsional bukan file reguler yang aman: $optional"
@@ -118,7 +120,8 @@ if path_present "$MARKER"; then
     chmod 0700 "$DATA_DIR"
     for protected in "$MARKER" "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" \
                      "$EVENT_LOCK" "$STATE_LOCK" "$STATE_GUARD" \
-                     "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad"; do
+                     "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" \
+                     "$INTENT_FILE" "$INTENT_TEMP_FILE"; do
         if path_present "$protected"; then
             [ -f "$protected" ] && [ ! -L "$protected" ] ||
                 fail "file berubah menjadi objek tidak aman saat pengamanan metadata: $protected"
@@ -134,7 +137,8 @@ fi
 
 for existing in "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" \
                 "$EVENT_LOCK" "$STATE_LOCK" \
-                "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" "$STATE_GUARD" "$MARKER"; do
+                "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" \
+                "$INTENT_FILE" "$INTENT_TEMP_FILE" "$STATE_GUARD" "$MARKER"; do
     ! path_present "$existing" ||
         fail "file data sudah ada tanpa marker: $existing. Audit manual diperlukan."
 done

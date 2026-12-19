@@ -125,6 +125,40 @@ static void test_event_tail_recovery(void)
     unlink(bad_path);
 }
 
+
+static void test_durable_event_intent_recovery(Config *cfg)
+{
+    const char *event = "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n";
+    char line[256] = {0};
+    FILE *fp;
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file); unlink(cfg->intent_temp_file);
+    unlink(cfg->seq_file);
+    write_sequence(cfg->seq_file, "0\n");
+    CHECK(create_event_intent_locked(cfg, event) == 0,
+          "event intent is durably published before queue append");
+    CHECK(recover_event_intent_locked(cfg) == 0,
+          "startup recovery replays the exact intent using its reserved ID");
+    fp = fopen(cfg->event_file, "r");
+    int ok = fp && fgets(line, sizeof(line), fp) && strcmp(line, event) == 0;
+    if (fp) fclose(fp);
+    CHECK(ok, "recovered event payload is byte-for-byte identical");
+    CHECK(access(cfg->intent_file, F_OK) < 0 &&
+          access(cfg->intent_temp_file, F_OK) < 0,
+          "intent is removed only after event verification");
+
+    unlink(cfg->event_file); unlink(cfg->intent_file);
+    write_sequence(cfg->seq_file, "1\n");
+    write_sequence(cfg->intent_temp_file, "{\"id\":2,");
+    CHECK(recover_event_intent_locked(cfg) < 0,
+          "truncated intent temp fails closed");
+    CHECK(access(cfg->intent_temp_file, F_OK) == 0,
+          "truncated intent temp is preserved for manual audit");
+    unlink(cfg->intent_temp_file);
+    unlink(cfg->event_file); unlink(cfg->bad_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file); unlink(cfg->seq_file);
+}
+
 int main(void)
 {
     mkdir("test-runtime", 0700);
@@ -134,7 +168,14 @@ int main(void)
     config_default(&cfg);
     snprintf(cfg.seq_file, sizeof(cfg.seq_file),
              "test-runtime/koin-sequence.txt");
+    snprintf(cfg.event_file, sizeof(cfg.event_file), "test-runtime/intent-events.log");
+    snprintf(cfg.bad_file, sizeof(cfg.bad_file), "test-runtime/intent-events.bad");
+    snprintf(cfg.pending_file, sizeof(cfg.pending_file), "test-runtime/intent-events.pending");
+    snprintf(cfg.intent_file, sizeof(cfg.intent_file), "test-runtime/event.intent");
+    snprintf(cfg.intent_temp_file, sizeof(cfg.intent_temp_file), "test-runtime/event.intent.tmp");
     mkdir("test-runtime", 0700);
+
+    test_durable_event_intent_recovery(&cfg);
 
     expect_sequence(&cfg, "123\n", 0, 123,
                     "single valid event ID is accepted");

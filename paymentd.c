@@ -2171,6 +2171,18 @@ close(client);
  */
 static int flush_event_queue(void)
 {
+    struct stat intent_st;
+    /* lstat treats symlinks and unexpected objects as present. */
+    if (lstat(INTENT_FILE, &intent_st) == 0 || errno != ENOENT) {
+        fprintf(stderr, "Intent event ada/tidak dapat diperiksa; queue ditahan.\\n");
+        errno = EBUSY;
+        return -1;
+    }
+    if (lstat(INTENT_TEMP_FILE, &intent_st) == 0 || errno != ENOENT) {
+        fprintf(stderr, "Intent temp ada/tidak dapat diperiksa; queue ditahan.\\n");
+        errno = EBUSY;
+        return -1;
+    }
     /*
      * Proses pending lama terlebih dahulu.
      */

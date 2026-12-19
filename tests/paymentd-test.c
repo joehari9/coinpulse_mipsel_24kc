@@ -30,6 +30,8 @@ static int paymentd_test_fsync(int fd);
 #define BAD_FILE "test-runtime/coin-events.bad"
 #define EVENT_FILE "test-runtime/coin-events.log"
 #define PENDING_FILE "test-runtime/coin-events.pending"
+#define INTENT_FILE "test-runtime/coin-event.intent"
+#define INTENT_TEMP_FILE "test-runtime/coin-event.intent.tmp"
 #define LOCK_FILE "test-runtime/coin-events.lock"
 #define STATE_FILE "test-runtime/payment-session.json"
 #define STATE_GUARD_FILE "test-runtime/payment-state.guard"
@@ -160,6 +162,8 @@ static void reset_runtime(void)
     remove_if_present(BAD_FILE);
     remove_if_present(EVENT_FILE);
     remove_if_present(PENDING_FILE);
+    remove_if_present(INTENT_FILE);
+    remove_if_present(INTENT_TEMP_FILE);
     remove_if_present(STATE_FILE);
     remove_if_present(STATE_GUARD_FILE);
     remove_if_present("test-runtime/payment-session.json.tmp");
@@ -1054,8 +1058,31 @@ static void test_daemon_single_instance_lock(void)
         close(third);
 }
 
+
+static void test_intent_blocks_payment_queue(void)
+{
+    PaymentState state = active_fixture();
+    const char *event = "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n";
+    write_text(EVENT_FILE, event);
+    write_text(SEQ_FILE, "1\n");
+    write_text(INTENT_FILE, event);
+    CHECK(flush_event_queue() < 0,
+          "paymentd refuses to process queues while durable intent exists");
+    CHECK(exists(EVENT_FILE) && !exists(PENDING_FILE),
+          "intent gate prevents event rotation and preserves active log");
+    remove_if_present(INTENT_FILE);
+    write_text(INTENT_TEMP_FILE, "{\"id\":");
+    CHECK(flush_event_queue() < 0,
+          "paymentd also blocks on an incomplete intent temp");
+    CHECK(exists(EVENT_FILE) && !exists(PENDING_FILE),
+          "incomplete intent temp cannot trigger queue processing");
+    (void)state;
+}
+
 int main(void)
 {
+    reset_runtime();
+    test_intent_blocks_payment_queue();
     reset_runtime();
     test_guard_blocks_worker_activation();
     reset_runtime();
