@@ -219,6 +219,27 @@ static void handle_signal(int sig)
     running = 0;
 }
 
+/*
+ * Do not use signal(): implementations may install SA_RESTART and leave
+ * the blocking accept() asleep after SIGTERM. Without SA_RESTART, accept()
+ * returns EINTR so main can reach the checked TX_LOW shutdown path.
+ */
+static int install_signal_handlers(void)
+{
+    struct sigaction sa;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+
+    if (sigaction(SIGINT, &sa, NULL) < 0 ||
+        sigaction(SIGTERM, &sa, NULL) < 0)
+        return -1;
+
+    return signal(SIGPIPE, SIG_IGN) == SIG_ERR ? -1 : 0;
+}
+
 static int tx_low_control(const char *command)
 {
     int result = system(command);
@@ -2786,9 +2807,10 @@ int main(void)
         return 1;
     }
 
-    signal(SIGINT, handle_signal);
-    signal(SIGTERM, handle_signal);
-    signal(SIGPIPE, SIG_IGN);
+    if (install_signal_handlers() < 0) {
+        perror("Paymentd: gagal memasang signal handler");
+        return 1;
+    }
 
     if (read_coin_window_duration() < 0) {
         fprintf(stderr,
