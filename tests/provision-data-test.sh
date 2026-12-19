@@ -5,7 +5,7 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 PROVISION="$ROOT/package/provision-data.sh"
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT HUP INT TERM
+trap 'sudo rm -rf "$TMP"' EXIT HUP INT TERM
 BIN="$TMP/bin"
 mkdir -p "$BIN"
 
@@ -123,7 +123,7 @@ pass "unmarked pre-existing guard blocks first-time provisioning"
 # not start any service.
 D="$TMP/fresh/data"
 run_ok "$D"
-[ -f "$D/.provisioned" ]
+sudo test -f "$D/.provisioned"
 [ "$(sudo cat "$D/payment-state.guard")" = 'OPEN____' ]
 [ "$(sudo cat "$D/coin-event-seq")" = '0' ]
 [ "$(sudo stat -c '%a' "$D/payment-state.guard")" = 600 ]
