@@ -703,6 +703,8 @@ int main(void)
     test_missing_sequence_fails_closed();
     test_sequence_file_is_canonical();
     test_pending_id_cannot_exceed_sequence();
+
+    reset_runtime();
     test_invalid_denomination();
     test_malformed_complete_event_is_held();
     test_incomplete_tail_quarantine();
