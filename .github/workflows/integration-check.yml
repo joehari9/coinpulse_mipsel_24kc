@@ -35,7 +35,7 @@ jobs:
             echo "Debug webroot/8081 must not be part of the production SSE service or installer."
             exit 1
           fi
-          grep -q 'local HOST = "10.10.10.1"' sse-server-paymentd.lua
+          grep -q 'or "10.10.10.1"' sse-server-paymentd.lua
           grep -q 'local PORT = 8080' sse-server-paymentd.lua
           grep -q 'http://10.10.10.1:8080/events' koin.js
           test "$(grep -c 'function stopEvents' koin.js)" -eq 1
@@ -92,10 +92,16 @@ jobs:
       - name: Install Lua 5.1
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.1
+          sudo apt-get install -y lua5.1 lua-socket
 
       - name: Check Lua syntax
-        run: luac5.1 -p sse-server-paymentd.lua
+        run: |
+          luac5.1 -p sse-server-paymentd.lua
+          luac5.1 -p tests/mock-statusd.lua
+          luac5.1 -p tests/sse-integration-test.lua
+
+      - name: Run isolated SSE integration test
+        run: LUA=lua5.1 lua5.1 tests/sse-integration-test.lua
 
       - name: Check workflow YAML syntax
         run: |
