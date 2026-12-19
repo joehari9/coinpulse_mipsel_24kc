@@ -432,19 +432,18 @@ static void test_sequence_cannot_trail_state(void)
 
 static void test_sequence_file_is_canonical(void)
 {
-    CHECK(write_text != NULL, "test helper is available");
-    write_text(SEQ_FILE, "0\\n");
+    write_text(SEQ_FILE, "0\n");
     CHECK(validate_sequence_floor(0) == 0,
           "canonical one-line sequence is accepted");
 
     const char *invalid[] = {
-        "+1\\n",
-        " 1\\n",
-        "1 \\n",
-        "1\\n\\n",
+        "+1\n",
+        " 1\n",
+        "1 \n",
+        "1\n\n",
         "1",
-        "18446744073709551616\\n",
-        "1x\\n"
+        "18446744073709551616\n",
+        "1x\n"
     };
     const char *labels[] = {
         "leading plus sign is rejected",
