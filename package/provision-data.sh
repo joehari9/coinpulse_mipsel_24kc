@@ -16,6 +16,24 @@ fail() {
     exit 1
 }
 
+# Treat dangling symlinks as existing paths too. Never provision through
+# a redirected parent directory or replace an unexpected symlink.
+path_present() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
+[ ! -L /etc/coinpulse ] ||
+    fail "/etc/coinpulse adalah symlink; provisioning dibatalkan."
+if [ -e /etc/coinpulse ] && [ ! -d /etc/coinpulse ]; then
+    fail "/etc/coinpulse bukan direktori."
+fi
+
+[ ! -L "$DATA_DIR" ] ||
+    fail "$DATA_DIR adalah symlink; provisioning dibatalkan."
+if [ -e "$DATA_DIR" ] && [ ! -d "$DATA_DIR" ]; then
+    fail "$DATA_DIR bukan direktori."
+fi
+
 [ "$(id -u)" = "0" ] || fail "jalankan sebagai root."
 
 command -v pidof >/dev/null 2>&1 ||
@@ -34,11 +52,11 @@ for legacy in \
     /tmp/coin-events.pending \
     /tmp/coin-events.bad \
     /tmp/coin-event-seq; do
-    [ ! -e "$legacy" ] ||
+    ! path_present "$legacy" ||
         fail "data lama ditemukan: $legacy. Perlu audit/migrasi manual; tidak ada file yang diubah."
 done
 
-if [ -e "$MARKER" ]; then
+if path_present "$MARKER"; then
     [ -f "$MARKER" ] && [ ! -L "$MARKER" ] ||
         fail "marker provisioning bukan file reguler yang aman."
     for required in "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" "$EVENT_LOCK" "$STATE_LOCK"; do
@@ -73,8 +91,8 @@ fi
 
 for existing in "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" \
                 "$EVENT_LOCK" "$STATE_LOCK" \
-                "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad"; do
-    [ ! -e "$existing" ] ||
+                "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" "$MARKER"; do
+    ! path_present "$existing" ||
         fail "file data sudah ada tanpa marker: $existing. Audit manual diperlukan."
 done
 
