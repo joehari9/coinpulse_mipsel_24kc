@@ -144,6 +144,19 @@ local ok, failure = pcall(function()
     assert(heartbeat:find(": heartbeat", 1, true),
         "heartbeat frame malformed")
 
+    -- statusd may disappear temporarily; the SSE client must survive and
+    -- receive the next changed snapshot after statusd returns.
+    stop(mock_pid)
+    socket.sleep(0.4)
+    mock_pid = spawn(mock_command)
+    socket.sleep(0.25)
+    write(statefile,
+        '{"success":true,"active":1,"balance":1000,"last_event_id":2,"ready":true}')
+    local recovered = assert(next_frame(client, 3),
+        "SSE did not recover after statusd returned")
+    assert(recovered:find("event: status", 1, true),
+        "statusd recovery produced an unexpected frame")
+
     client:close()
     client = nil
     socket.sleep(0.45)
