@@ -16,28 +16,12 @@
 #include <sys/types.h>
 #include <strings.h>
 
+#include "coinpulse_paths.h"
+
 #ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/payment-control.sock"
 #endif
 #define SOCKET_BUFFER 512
-#ifndef BAD_FILE
-#define BAD_FILE "/tmp/coin-events.bad"
-#endif
-#ifndef EVENT_FILE
-#define EVENT_FILE "/tmp/coin-events.log"
-#endif
-#ifndef PENDING_FILE
-#define PENDING_FILE "/tmp/coin-events.pending"
-#endif
-#ifndef LOCK_FILE
-#define LOCK_FILE "/tmp/coin-events.lock"
-#endif
-#ifndef STATE_FILE
-#define STATE_FILE "/tmp/payment-session.json"
-#endif
-#ifndef STATE_LOCK_FILE
-#define STATE_LOCK_FILE "/tmp/payment-state.lock"
-#endif
 
 #define BUFFER_SIZE 512
 #ifndef CONFIG_FILE
