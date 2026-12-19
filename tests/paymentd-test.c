@@ -156,6 +156,7 @@ static void reset_runtime(void)
     remove_if_present(LOCK_FILE);
     remove_if_present(STATE_LOCK_FILE);
     remove_if_present(DAEMON_LOCK_FILE);
+    remove_if_present(PAYMENTD_READY_LOCK_FILE);
     remove_if_present(SEQ_FILE);
     write_text(SEQ_FILE, "0\n");
     test_worker_ready = 1;
@@ -886,6 +887,7 @@ static void test_daemon_single_instance_lock(void)
 int main(void)
 {
     test_shutdown_signal_interrupts_accept();
+    reset_runtime();
     test_paymentd_readiness_lock_lifecycle();
     reset_runtime();
     test_daemon_single_instance_lock();
