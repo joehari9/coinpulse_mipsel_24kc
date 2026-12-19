@@ -2930,6 +2930,12 @@ int main(void)
         sleep(1);
     }
 
+    /* Mark the backend not-ready before shutdown begins. */
+    if (ready_lock_fd >= 0) {
+        close(ready_lock_fd);
+        ready_lock_fd = -1;
+    }
+
     int stop_result = tx_low_stop_checked("shutdown paymentd");
     close(socket_fd);
     unlink(SOCKET_FILE);
@@ -2941,10 +2947,6 @@ int main(void)
         return 1;
     }
 
-    if (ready_lock_fd >= 0) {
-        close(ready_lock_fd);
-        ready_lock_fd = -1;
-    }
     printf("Paymentd berhenti.\n");
     close(daemon_lockfd);
     return 0;
