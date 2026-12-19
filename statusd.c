@@ -21,6 +21,9 @@
 #ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #endif
+#ifndef DAEMON_LOCK_FILE
+#define DAEMON_LOCK_FILE "/var/run/statusd.lock"
+#endif
 #define BACKLOG 8
 #define CLIENT_READ_TIMEOUT_SEC 2
 
@@ -41,6 +44,21 @@ typedef struct {
 static volatile sig_atomic_t running = 1;
 static int server_fd = -1;
 static int socket_created = 0;
+static int daemon_lock_fd = -1;
+
+static int acquire_daemon_lock(void)
+{
+    int fd = open(DAEMON_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    return fd;
+}
 
 static void handle_signal(int sig)
 {
@@ -352,18 +370,67 @@ static void serve_client(int fd)
     (void)write_all(fd, response, strlen(response));
 }
 
+static int remove_stale_socket(void)
+{
+    struct sockaddr_un addr;
+    struct stat before, after;
+    int probe, saved_errno;
+
+    if (lstat(SOCKET_FILE, &before) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(before.st_mode)) {
+        errno = EEXIST;
+        return -1;
+    }
+
+    probe = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (probe < 0)
+        return -1;
+
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(SOCKET_FILE) >= sizeof(addr.sun_path)) {
+        close(probe);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    strcpy(addr.sun_path, SOCKET_FILE);
+
+    if (connect(probe, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        close(probe);
+        errno = EADDRINUSE;
+        return -1;
+    }
+    saved_errno = errno;
+    close(probe);
+    if (saved_errno != ECONNREFUSED && saved_errno != ENOENT) {
+        errno = saved_errno;
+        return -1;
+    }
+
+    if (lstat(SOCKET_FILE, &after) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(after.st_mode) ||
+        before.st_dev != after.st_dev ||
+        before.st_ino != after.st_ino) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (unlink(SOCKET_FILE) < 0)
+        return -1;
+
+    fprintf(stderr, "Socket sisa yang tidak aktif dibersihkan: %s\\n",
+            SOCKET_FILE);
+    return 0;
+}
+
 static int setup_socket(void)
 {
     struct sockaddr_un addr;
-    struct stat st;
 
-    if (lstat(SOCKET_FILE, &st) == 0) {
-        fprintf(stderr, "Socket path sudah ada; tidak dihapus: %s\n",
+    if (remove_stale_socket() < 0) {
+        fprintf(stderr, "Socket aktif atau path tidak aman; tidak dihapus: %s\\n",
                 SOCKET_FILE);
-        return -1;
-    }
-    if (errno != ENOENT) {
-        perror("lstat socket");
         return -1;
     }
 
@@ -415,8 +482,17 @@ int main(void)
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    if (setup_socket() < 0)
+    daemon_lock_fd = acquire_daemon_lock();
+    if (daemon_lock_fd < 0) {
+        perror("Statusd: gagal memperoleh daemon lock; instance lain mungkin aktif");
         return 1;
+    }
+
+    if (setup_socket() < 0) {
+        close(daemon_lock_fd);
+        daemon_lock_fd = -1;
+        return 1;
+    }
 
     while (running) {
         client_fd = accept(server_fd, NULL, NULL);
@@ -436,5 +512,7 @@ int main(void)
 
     if (socket_created)
         unlink(SOCKET_FILE);
+    if (daemon_lock_fd >= 0)
+        close(daemon_lock_fd);
     return 0;
 }
