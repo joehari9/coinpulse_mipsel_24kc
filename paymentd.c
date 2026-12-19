@@ -419,7 +419,7 @@ static int save_state(const PaymentState *s)
     }
 
     if (coinpulse_sync_parent(STATE_FILE) < 0)
-        return -1;
+        return -2; /* Rename succeeded; directory durability is uncertain. */
 
     return 0;
 }
@@ -2693,9 +2693,22 @@ static void handle_cancel(
     state.committed_at = 0;
 
     /* last_event_id sengaja dipertahankan. */
-    if (save_state(&state) < 0) {
+    int save_result = save_state(&state);
+    if (save_result < 0) {
         unlock_payment_state(state_lockfd);
-        if (tx_low_start_for_deadline(original_deadline) < 0) {
+
+        /*
+         * -2 means rename already published the cleared state, but the
+         * parent-directory fsync failed. Do not restart TX_LOW: doing so
+         * could accept new coins after CANCEL has visibly cleared the
+         * session. A later reboot will recover from whichever state the
+         * filesystem actually retained.
+         */
+        if (save_result == -2) {
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"state_sync_uncertain\"}\n");
+        } else if (tx_low_start_for_deadline(original_deadline) < 0) {
             fprintf(stderr,
                     "CANCEL: state save gagal dan TX_LOW tidak dapat dipulihkan.\n");
             snprintf(response, response_size,
