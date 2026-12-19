@@ -69,7 +69,7 @@ int main(void)
     char target_path[] = "test-runtime/sequence-temp-target";
     snprintf(temp_path, sizeof(temp_path), "%s.tmp", cfg.seq_file);
 
-    write_sequence(cfg.seq_file, "123\\n");
+    write_sequence(cfg.seq_file, "123\n");
     write_sequence(temp_path, "partial");
     CHECK(simpan_sequence(&cfg, 124) == 0,
           "sequence writer recovers a stale regular temp after interrupted write");
