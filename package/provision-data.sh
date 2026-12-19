@@ -65,6 +65,12 @@ if path_present "$MARKER"; then
         [ -f "$required" ] && [ ! -L "$required" ] ||
             fail "marker provisioning ada tetapi file wajib hilang/tidak reguler: $required"
     done
+    for optional in "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad"; do
+        if path_present "$optional"; then
+            [ -f "$optional" ] && [ ! -L "$optional" ] ||
+                fail "file antrean opsional bukan file reguler yang aman: $optional"
+        fi
+    done
 
     # Verifikasi state masih merupakan JSON yang dapat diparse dan memiliki
     # seluruh field skema. Nilai transaksi tetap menjadi wewenang paymentd.
@@ -106,7 +112,23 @@ if path_present "$MARKER"; then
         sync
     fi
 
-    echo "CoinPulse data sudah diprovisikan; payment state guard tervalidasi."
+    # Repair metadata only after every transaction path and record has
+    # passed validation. Never follow symlinks or alter file contents here.
+    chown root:root "$DATA_DIR"
+    chmod 0700 "$DATA_DIR"
+    for protected in "$MARKER" "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" \
+                     "$EVENT_LOCK" "$STATE_LOCK" "$STATE_GUARD" \
+                     "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad"; do
+        if path_present "$protected"; then
+            [ -f "$protected" ] && [ ! -L "$protected" ] ||
+                fail "file berubah menjadi objek tidak aman saat pengamanan metadata: $protected"
+            chown root:root "$protected"
+            chmod 0600 "$protected"
+        fi
+    done
+    sync
+
+    echo "CoinPulse data tervalidasi; metadata direktori dan file diamankan."
     exit 0
 fi
 
