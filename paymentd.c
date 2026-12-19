@@ -1314,6 +1314,10 @@ static int validate_pending_order(FILE *fp, unsigned long long sequence)
 
 static int process_pending(void)
 {
+    /* Reconcile an interrupted prior save before replay or worker activation. */
+    if (state_guard_reconcile() < 0)
+        return -1;
+
     FILE *fp = fopen(PENDING_FILE, "r+");
 
     if (!fp)
