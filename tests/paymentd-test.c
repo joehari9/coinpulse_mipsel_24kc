@@ -223,6 +223,24 @@ static void write_event(unsigned long long id, long long timestamp,
     write_text(SEQ_FILE, sequence);
 }
 
+static void test_shutdown_signal_interrupts_accept(void)
+{
+    struct sigaction current;
+    running = 1;
+
+    CHECK(install_signal_handlers() == 0,
+          "paymentd installs explicit shutdown signal handlers");
+    CHECK(sigaction(SIGTERM, NULL, &current) == 0 &&
+          current.sa_handler == handle_signal &&
+          (current.sa_flags & SA_RESTART) == 0,
+          "SIGTERM handler does not restart blocking accept");
+
+    CHECK(raise(SIGTERM) == 0 && running == 0,
+          "SIGTERM sets the main loop shutdown flag");
+
+    running = 1;
+}
+
 static void test_missing_state_fails_closed(void)
 {
     PaymentState state;
@@ -848,6 +866,7 @@ static void test_daemon_single_instance_lock(void)
 
 int main(void)
 {
+    test_shutdown_signal_interrupts_accept();
     reset_runtime();
     test_daemon_single_instance_lock();
 
