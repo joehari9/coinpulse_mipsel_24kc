@@ -92,10 +92,10 @@ D="$TMP/malformed/data"
 make_existing "$D"
 printf 'UNKNOWN!' > "$D/payment-state.guard"
 BEFORE=$(snapshot "$D")
-GUARD_BEFORE=$(sha256sum "$D/payment-state.guard")
+GUARD_BEFORE=$(sudo sha256sum "$D/payment-state.guard")
 run_fail "$D"
 [ "$BEFORE" = "$(snapshot "$D")" ]
-[ "$GUARD_BEFORE" = "$(sha256sum "$D/payment-state.guard")" ]
+[ "$GUARD_BEFORE" = "$(sudo sha256sum "$D/payment-state.guard")" ]
 pass "malformed guard fails closed and preserves all existing files"
 
 D="$TMP/symlink/data"
@@ -114,9 +114,9 @@ pass "symlink guard is rejected without following or replacing its target"
 D="$TMP/unmarked/data"
 mkdir -p "$D"
 printf 'OPEN____' > "$D/payment-state.guard"
-GUARD_BEFORE=$(sha256sum "$D/payment-state.guard")
+GUARD_BEFORE=$(sudo sha256sum "$D/payment-state.guard")
 run_fail "$D"
-[ "$GUARD_BEFORE" = "$(sha256sum "$D/payment-state.guard")" ]
+[ "$GUARD_BEFORE" = "$(sudo sha256sum "$D/payment-state.guard")" ]
 pass "unmarked pre-existing guard blocks first-time provisioning"
 
 # Fresh provisioning creates all initial records and the OPEN guard, but does
@@ -124,9 +124,9 @@ pass "unmarked pre-existing guard blocks first-time provisioning"
 D="$TMP/fresh/data"
 run_ok "$D"
 [ -f "$D/.provisioned" ]
-[ "$(cat "$D/payment-state.guard")" = 'OPEN____' ]
+[ "$(sudo cat "$D/payment-state.guard")" = 'OPEN____' ]
 [ "$(sudo cat "$D/coin-event-seq")" = '0' ]
-[ "$(stat -c '%a' "$D/payment-state.guard")" = 600 ]
+[ "$(sudo stat -c '%a' "$D/payment-state.guard")" = 600 ]
 pass "fresh isolated provisioning creates the initial state and private OPEN guard"
 
 echo "All provisioning host-side tests passed."
