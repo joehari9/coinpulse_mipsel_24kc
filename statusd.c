@@ -351,6 +351,7 @@ static void serve_client(int fd)
     char ch = '\0';
     ssize_t n;
     PaymentState s;
+    int ready_before, ready_after;
     char response[512];
     struct timeval read_timeout;
 
@@ -385,12 +386,17 @@ static void serve_client(int fd)
         return;
     }
 
+    /* Bracket the snapshot read so startup/shutdown transitions fail closed. */
+    ready_before = paymentd_is_ready();
+
     if (read_state(&s) < 0) {
         static const char error[] =
             "{\"success\":false,\"error\":\"state_unavailable\"}\n";
         (void)write_all(fd, error, sizeof(error) - 1);
         return;
     }
+
+    ready_after = paymentd_is_ready();
 
     snprintf(response, sizeof(response),
         "{\"success\":true,\"active\":%d,\"balance\":%lld,"
@@ -402,7 +408,7 @@ static void serve_client(int fd)
         s.active, s.balance, s.last_event_id, s.started_at,
         s.expires_at, s.coin_deadline, s.owner_ip, s.owner_mac,
         s.committed, s.paid_amount, s.committed_at,
-        paymentd_is_ready() ? "true" : "false");
+        (ready_before && ready_after) ? "true" : "false");
 
     (void)write_all(fd, response, strlen(response));
 }
