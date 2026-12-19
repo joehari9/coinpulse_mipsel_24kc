@@ -830,11 +830,21 @@ static int catat_event(const Config *c,
 
     id++;
 
+    if (nominal <= 0 || pulsa <= 0) {
+        fprintf(stderr, "Nominal/pulsa event tidak valid\\n");
+        goto gagal;
+    }
+    long long event_time = (long long)time(NULL);
+    if (event_time <= 0) {
+        fprintf(stderr, "Waktu sistem tidak valid; event tidak dicatat\\n");
+        goto gagal;
+    }
+
     char event[256];
     int len = snprintf(event, sizeof(event),
         "{\"id\":%lld,\"time\":%lld,"
         "\"nominal\":%lld,\"pulsa\":%d}\n",
-        id, (long long)time(NULL), nominal, pulsa);
+        id, event_time, nominal, pulsa);
     if (len < 0 || len >= (int)sizeof(event))
         goto gagal;
 
