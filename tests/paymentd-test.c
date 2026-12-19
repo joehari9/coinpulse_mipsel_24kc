@@ -826,6 +826,26 @@ static void test_startup_recovery_flushes_coin_event_before_deadline(void)
           "startup recovery consumes pending event and recreates the live queue");
 }
 
+static void test_daemon_single_instance_lock(void)
+{
+    int first = acquire_daemon_lock();
+    CHECK(first >= 0,
+          "first paymentd instance acquires the process-wide daemon lock");
+
+    int second = acquire_daemon_lock();
+    CHECK(second < 0,
+          "second paymentd instance is rejected while the first holds the lock");
+
+    if (first >= 0)
+        close(first);
+
+    int third = acquire_daemon_lock();
+    CHECK(third >= 0,
+          "daemon lock becomes available after the owning instance exits");
+    if (third >= 0)
+        close(third);
+}
+
 int main(void)
 {
     reset_runtime();
