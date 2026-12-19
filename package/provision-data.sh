@@ -10,6 +10,7 @@ SEQ_FILE="$DATA_DIR/coin-event-seq"
 EVENT_FILE="$DATA_DIR/coin-events.log"
 EVENT_LOCK="$DATA_DIR/coin-events.lock"
 STATE_LOCK="$DATA_DIR/payment-state.lock"
+STATE_GUARD="$DATA_DIR/payment-state.guard"
 
 fail() {
     echo "ERROR: $*" >&2
@@ -85,13 +86,32 @@ if path_present "$MARKER"; then
     [ "$(wc -l < "$SEQ_FILE")" -eq 1 ] ||
         fail "sequence harus tepat satu baris; perlu audit manual."
 
-    echo "CoinPulse data sudah diprovisikan dan pemeriksaan dasar lulus; tidak ada perubahan."
+    # Upgrade existing provisioned installations without replacing transaction data.
+    if path_present "$STATE_GUARD"; then
+        [ -f "$STATE_GUARD" ] && [ ! -L "$STATE_GUARD" ] ||
+            fail "payment state guard bukan file reguler yang aman."
+        [ "$(wc -c < "$STATE_GUARD")" -eq 8 ] ||
+            fail "payment state guard memiliki ukuran tidak valid; perlu audit manual."
+        guard_value=$(cat "$STATE_GUARD") ||
+            fail "payment state guard tidak dapat dibaca."
+        case "$guard_value" in
+            OPEN____|BLOCKED_) ;;
+            *) fail "payment state guard tidak dikenal; tetap fail-closed." ;;
+        esac
+    else
+        ( set -C; umask 077; printf 'OPEN____' > "$STATE_GUARD" ) ||
+            fail "gagal membuat payment state guard; state transaksi tidak diubah."
+        chmod 0600 "$STATE_GUARD"
+        sync
+    fi
+
+    echo "CoinPulse data sudah diprovisikan; payment state guard tervalidasi."
     exit 0
 fi
 
 for existing in "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" \
                 "$EVENT_LOCK" "$STATE_LOCK" \
-                "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" "$MARKER"; do
+                "$DATA_DIR/coin-events.pending" "$DATA_DIR/coin-events.bad" "$STATE_GUARD" "$MARKER"; do
     ! path_present "$existing" ||
         fail "file data sudah ada tanpa marker: $existing. Audit manual diperlukan."
 done
@@ -111,6 +131,7 @@ tmp_seq="$tmp_dir/coin-event-seq"
 tmp_event="$tmp_dir/coin-events.log"
 tmp_event_lock="$tmp_dir/coin-events.lock"
 tmp_state_lock="$tmp_dir/payment-state.lock"
+tmp_state_guard="$tmp_dir/payment-state.guard"
 tmp_marker="$tmp_dir/.provisioned"
 
 cleanup() {
@@ -124,15 +145,17 @@ printf '0\n' > "$tmp_seq"
 : > "$tmp_event"
 : > "$tmp_event_lock"
 : > "$tmp_state_lock"
+printf 'OPEN____' > "$tmp_state_guard"
 
 chmod 0600 "$tmp_state" "$tmp_seq" "$tmp_event" \
-           "$tmp_event_lock" "$tmp_state_lock"
+           "$tmp_event_lock" "$tmp_state_lock" "$tmp_state_guard"
 
 mv "$tmp_state" "$STATE_FILE"
 mv "$tmp_seq" "$SEQ_FILE"
 mv "$tmp_event" "$EVENT_FILE"
 mv "$tmp_event_lock" "$EVENT_LOCK"
 mv "$tmp_state_lock" "$STATE_LOCK"
+mv "$tmp_state_guard" "$STATE_GUARD"
 
 # sync flushes the initial files and directory metadata on BusyBox systems.
 sync
