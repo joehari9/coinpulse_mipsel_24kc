@@ -430,6 +430,38 @@ static void test_sequence_cannot_trail_state(void)
           "pending queue remains intact for manual recovery");
 }
 
+static void test_sequence_file_is_canonical(void)
+{
+    CHECK(write_text != NULL, "test helper is available");
+    write_text(SEQ_FILE, "0\\n");
+    CHECK(validate_sequence_floor(0) == 0,
+          "canonical one-line sequence is accepted");
+
+    const char *invalid[] = {
+        "+1\\n",
+        " 1\\n",
+        "1 \\n",
+        "1\\n\\n",
+        "1",
+        "18446744073709551616\\n",
+        "1x\\n"
+    };
+    const char *labels[] = {
+        "leading plus sign is rejected",
+        "leading whitespace is rejected",
+        "trailing whitespace is rejected",
+        "extra blank record is rejected",
+        "missing final newline is rejected",
+        "unsigned integer overflow is rejected",
+        "trailing junk is rejected"
+    };
+
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        write_text(SEQ_FILE, invalid[i]);
+        CHECK(validate_sequence_floor(0) < 0, labels[i]);
+    }
+}
+
 static void test_missing_sequence_fails_closed(void)
 {
     PaymentState state = active_fixture();
@@ -650,6 +682,7 @@ int main(void)
     reset_runtime();
     test_sequence_cannot_trail_state();
     test_missing_sequence_fails_closed();
+    test_sequence_file_is_canonical();
     test_invalid_denomination();
     test_malformed_complete_event_is_held();
     test_incomplete_tail_quarantine();
