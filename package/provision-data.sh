@@ -121,6 +121,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+# Shell noclobber uses exclusive creation for the following redirections.
+# This closes the check-then-open window: a raced-in file or symlink is not followed.
+set -C
+
 printf '%s\n' '{"active":0,"balance":0,"last_event_id":0,"started_at":0,"expires_at":0,"coin_deadline":0,"owner_ip":"-","owner_mac":"-","committed":0,"paid_amount":0,"committed_at":0}' > "$tmp_state"
 printf '0\n' > "$tmp_seq"
 : > "$tmp_event"
