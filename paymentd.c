@@ -544,23 +544,84 @@ static int state_guard_write_locked(int fd, const char *value)
     return fsync(fd);
 }
 
+/*
+ * A crash after creating STATE_FILE.tmp but before rename leaves a stale
+ * regular file. Do not follow symlinks or remove unexpected object types.
+ * Return 0 when absent, 1 when it is a regular file, and -1 otherwise.
+ */
+static int state_temp_status(char *temp, size_t temp_size)
+{
+    struct stat st;
+
+    if (snprintf(temp, temp_size, "%s.tmp", STATE_FILE) >=
+        (int)temp_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    if (lstat(temp, &st) < 0)
+        return errno == ENOENT ? 0 : -1;
+
+    if (!S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    return 1;
+}
+
+static int state_temp_remove_durably(const char *temp)
+{
+    if (unlink(temp) < 0)
+        return -1;
+
+    /* Do not reopen the guard until the stale name is durably removed. */
+    return coinpulse_sync_parent(temp);
+}
+
 static int state_guard_reconcile_locked(int fd)
 {
     char value[8];
+    char temp[512];
     struct stat st;
+    int temp_status;
 
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8 ||
         pread(fd, value, sizeof(value), 0) != (ssize_t)sizeof(value))
         return -1;
 
-    if (memcmp(value, "OPEN____", 8) == 0)
-        return 0;
-    if (memcmp(value, "BLOCKED_", 8) != 0)
-        return -1;
+    if (memcmp(value, "OPEN____", 8) == 0) {
+        temp_status = state_temp_status(temp, sizeof(temp));
+        if (temp_status == 0)
+            return 0;
+        if (temp_status < 0)
+            return -1;
 
-    /* BLOCKED may mean a crash before or after rename; sync namespace first. */
+        /*
+         * An OPEN guard plus a leftover regular temp is stale (the guard
+         * lock excludes a concurrent state writer). Close activation before
+         * reconciling the state directory and removing the stale temp.
+         */
+        if (state_guard_write_locked(fd, "BLOCKED_") < 0)
+            return -1;
+    } else if (memcmp(value, "BLOCKED_", 8) != 0) {
+        return -1;
+    }
+
+    /*
+     * BLOCKED may mean a crash before or after rename; first make the
+     * current state-file namespace durable, then reconcile any pre-rename
+     * temporary file left by the interrupted writer.
+     */
     if (coinpulse_sync_parent(STATE_FILE) < 0)
         return -1;
+
+    temp_status = state_temp_status(temp, sizeof(temp));
+    if (temp_status < 0)
+        return -1;
+    if (temp_status > 0 && state_temp_remove_durably(temp) < 0)
+        return -1;
+
     return state_guard_write_locked(fd, "OPEN____");
 }
 
