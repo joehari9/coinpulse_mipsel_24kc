@@ -302,7 +302,8 @@ static int simpan_sequence(const Config *c, long long id)
     if (len < 0 || len >= (int)sizeof(data))
         return -1;
 
-    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    /* Refuse stale files and symlinks; never truncate an unexpected path. */
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
     if (fd < 0) {
         perror("Gagal membuat sequence");
