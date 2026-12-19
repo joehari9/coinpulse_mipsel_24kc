@@ -6,7 +6,13 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/file.h>
+#include <errno.h>
 
+#define SOCKET_FILE "test-runtime/statusd.sock"
+#define DAEMON_LOCK_FILE "test-runtime/statusd.lock"
 #define STATE_FILE "test-runtime/status.json"
 #define STATE_LOCK_FILE "test-runtime/status.lock"
 
@@ -34,10 +40,83 @@ static PaymentState clean_state(void)
     return s;
 }
 
+static int bind_test_socket(void)
+{
+    struct sockaddr_un addr;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, SOCKET_FILE);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void test_statusd_single_instance_lock(void)
+{
+    int first = acquire_daemon_lock();
+    CHECK(first >= 0,
+          "first statusd instance acquires the process-wide daemon lock");
+    int second = acquire_daemon_lock();
+    CHECK(second < 0,
+          "second statusd instance is rejected while first holds the lock");
+    if (first >= 0)
+        close(first);
+    int third = acquire_daemon_lock();
+    CHECK(third >= 0,
+          "statusd daemon lock is released when its owner exits");
+    if (third >= 0)
+        close(third);
+}
+
+static void test_stale_socket_recovery(void)
+{
+    int stale = bind_test_socket();
+    CHECK(stale >= 0, "create a stale Unix socket fixture");
+    if (stale >= 0)
+        close(stale);
+
+    CHECK(setup_socket() == 0,
+          "statusd removes an inactive stale socket and binds successfully");
+    CHECK(socket_created && server_fd >= 0,
+          "statusd owns the recovered socket after setup");
+    if (server_fd >= 0)
+        close(server_fd);
+    server_fd = -1;
+    if (socket_created)
+        unlink(SOCKET_FILE);
+    socket_created = 0;
+}
+
+static void test_live_socket_is_preserved(void)
+{
+    int live = bind_test_socket();
+    CHECK(live >= 0, "create a live Unix socket fixture");
+    if (live < 0)
+        return;
+    CHECK(listen(live, 1) == 0, "listen on the live socket fixture");
+    CHECK(setup_socket() < 0,
+          "statusd refuses to replace a socket with a live listener");
+    struct stat st;
+    CHECK(lstat(SOCKET_FILE, &st) == 0 && S_ISSOCK(st.st_mode),
+          "active socket path remains intact after rejected startup");
+    close(live);
+    unlink(SOCKET_FILE);
+}
+
 int main(void)
 {
     PaymentState s;
     mkdir("test-runtime", 0700);
+    test_statusd_single_instance_lock();
+    test_stale_socket_recovery();
+    test_live_socket_is_preserved();
+    unlink(SOCKET_FILE);
+    unlink(DAEMON_LOCK_FILE);
     unlink(STATE_FILE);
     CHECK(read_state(&s) < 0,
           "missing payment state is reported unavailable, not zero balance");
