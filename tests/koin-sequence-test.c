@@ -239,6 +239,7 @@ int main(void)
     mkdir("test-runtime", 0700);
 
     test_durable_event_intent_recovery(&cfg);
+    test_durable_event_intent_conflict_cases(&cfg);
 
     expect_sequence(&cfg, "123\n", 0, 123,
                     "single valid event ID is accepted");
