@@ -604,6 +604,33 @@ static void test_incomplete_tail_quarantine(void)
           "quarantine retains the original incomplete event data");
 }
 
+static void test_cancel_does_not_restart_after_uncertain_state_sync(void)
+{
+    PaymentState state = active_fixture();
+    char response[512];
+
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare active balance before ambiguous CANCEL persistence");
+
+    test_worker_ready = 1;
+    test_start_for_calls = 0;
+    test_fail_directory_fsync = 1;
+
+    handle_cancel("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+
+    CHECK(strstr(response, "state_sync_uncertain") != NULL,
+          "CANCEL reports uncertain directory sync after state rename");
+    CHECK(!test_worker_ready && test_start_for_calls == 0,
+          "CANCEL does not restart TX_LOW after cleared state was published");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.active == 0 && loaded.balance == 0,
+          "published CANCEL state remains cleared after directory sync error");
+}
+
 static void test_commit_ack_idempotency(void)
 {
     PaymentState state = active_fixture();
@@ -770,6 +797,7 @@ int main(void)
     test_incomplete_tail_quarantine();
 
     reset_runtime();
+    test_cancel_does_not_restart_after_uncertain_state_sync();
     test_commit_ack_idempotency();
 
     reset_runtime();
