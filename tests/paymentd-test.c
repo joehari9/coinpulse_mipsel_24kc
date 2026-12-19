@@ -273,7 +273,7 @@ static void test_queue_rotation_recovery_after_rename(void)
              "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now);
     write_text(EVENT_FILE, event);
-    write_text(SEQ_FILE, "1\\n");
+    write_text(SEQ_FILE, "1\n");
 
     /* Simulate a crash after EVENT_FILE was renamed to PENDING_FILE. */
     CHECK(rename(EVENT_FILE, PENDING_FILE) == 0,
