@@ -13,12 +13,15 @@
 static int test_worker_ready;
 static int test_fail_rename;
 static int test_fail_pending_unlink;
+static int test_fail_directory_fsync;
+static int test_fail_file_fsync;
 static int test_start_for_calls;
 static long long test_last_start_for_seconds;
 
 static int paymentd_test_system(const char *command);
 static int paymentd_test_rename(const char *oldpath, const char *newpath);
 static int paymentd_test_unlink(const char *path);
+static int paymentd_test_fsync(int fd);
 
 #define SOCKET_FILE "test-runtime/payment-control.sock"
 #define BAD_FILE "test-runtime/coin-events.bad"
@@ -34,10 +37,12 @@ static int paymentd_test_unlink(const char *path);
 #define system paymentd_test_system
 #define rename paymentd_test_rename
 #define unlink paymentd_test_unlink
+#define fsync paymentd_test_fsync
 #define main paymentd_daemon_main
 #include "../paymentd.c"
 #undef main
 #undef unlink
+#undef fsync
 #undef rename
 #undef system
 
@@ -99,10 +104,33 @@ static int paymentd_test_unlink(const char *path)
     if (test_fail_pending_unlink &&
         strcmp(path, PENDING_FILE) == 0) {
         test_fail_pending_unlink = 0;
+    test_fail_directory_fsync = 0;
+    test_fail_file_fsync = 0;
         errno = EACCES;
         return -1;
     }
     return unlink(path);
+}
+
+static int paymentd_test_fsync(int fd)
+{
+    struct stat st;
+
+    if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) &&
+        test_fail_directory_fsync) {
+        test_fail_directory_fsync = 0;
+        errno = EIO;
+        return -1;
+    }
+
+    if (fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode) &&
+        test_fail_file_fsync) {
+        test_fail_file_fsync = 0;
+        errno = EIO;
+        return -1;
+    }
+
+    return fsync(fd);
 }
 
 static void remove_if_present(const char *path)
