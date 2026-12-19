@@ -162,6 +162,7 @@ jobs:
           install -m 0644 sse-server-paymentd.lua "$PKG/root/sse-server-paymentd.lua"
           install -m 0644 package/install.sh "$PKG/install.sh"
           install -m 0755 package/provision-data.sh "$PKG/provision-data.sh"
+          install -m 0644 package/koin.conf.example "$PKG/koin.conf.example"
           cp dist/BUILD-INFO.txt "$PKG/BUILD-INFO.txt"
           cat > "$PKG/README.txt" <<'EOF'
           Hotspot Koin Mini - OpenWrt 23.05.3 ramips/mt7620 mipsel_24kc
@@ -172,6 +173,7 @@ jobs:
             root/          sse-server-paymentd.lua
             install.sh    installer dengan backup otomatis
             provision-data.sh  provisioning awal manual (tidak otomatis)
+            koin.conf.example  contoh konfigurasi koin acceptor
 
           Instalasi:
             Ekstrak arsip, masuk ke direktori hotspot-koin-mini,
@@ -180,6 +182,7 @@ jobs:
           Installer hanya memasang file dan membuat backup di /root.
           Installer TIDAK mengaktifkan atau menjalankan layanan.
           Provisioning data harus dijalankan manual setelah audit file lama.
+          Contoh konfigurasi koin.conf dipasang sebagai .example, tidak diaktifkan otomatis.
           Pastikan IP/port pada init.d/sse-paymentd sesuai router sebelum aktivasi.
           Paket ini ditujukan untuk router baru dengan konfigurasi SSE 10.10.10.1:8080.
           Paket tidak menyertakan dependensi Lua/LuaSocket, konfigurasi uhttpd,
@@ -187,6 +190,8 @@ jobs:
           EOF
           tar -czf dist/hotspot-koin-mini-mipsel-24kc.tar.gz -C dist hotspot-koin-mini
           tar -tzf dist/hotspot-koin-mini-mipsel-24kc.tar.gz
+          test -s "$PKG/koin.conf.example"
+          grep -q "EVENT_FILE=/etc/coinpulse/data/coin-events.log" "$PKG/koin.conf.example"
           test -s dist/hotspot-koin-mini-mipsel-24kc.tar.gz
           sh -n "$PKG/install.sh"
 
