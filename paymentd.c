@@ -883,22 +883,22 @@ static int validate_sequence_floor(unsigned long long last_event_id)
      */
     if (line[0] < '0' || line[0] > '9') {
         fclose(fp);
-        fprintf(stderr, "Event sequence tidak valid; antrean ditahan.\\n");
+        fprintf(stderr, "Event sequence tidak valid; antrean ditahan.\n");
         return -1;
     }
 
     errno = 0;
     sequence = strtoull(line, &end, 10);
-    if (errno == ERANGE || end == line || *end != '\\n' || end[1] != '\\0') {
+    if (errno == ERANGE || end == line || *end != '\n' || end[1] != '\\0') {
         fclose(fp);
-        fprintf(stderr, "Event sequence harus satu baris angka kanonik; antrean ditahan.\\n");
+        fprintf(stderr, "Event sequence harus satu baris angka kanonik; antrean ditahan.\n");
         return -1;
     }
 
     int ch = fgetc(fp);
     if (ch != EOF || ferror(fp)) {
         fclose(fp);
-        fprintf(stderr, "Event sequence memiliki data tambahan atau gagal dibaca; antrean ditahan.\\n");
+        fprintf(stderr, "Event sequence memiliki data tambahan atau gagal dibaca; antrean ditahan.\n");
         return -1;
     }
     fclose(fp);
