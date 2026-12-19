@@ -257,8 +257,41 @@ static int install_signal_handlers(void)
     return signal(SIGPIPE, SIG_IGN) == SIG_ERR ? -1 : 0;
 }
 
+static int state_guard_is_open(void)
+{
+    char value[8];
+    struct stat st;
+    int fd = open(STATE_GUARD_FILE, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return 0;
+    if (flock(fd, LOCK_SH) < 0) {
+        close(fd);
+        return 0;
+    }
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8 ||
+        pread(fd, value, sizeof(value), 0) != (ssize_t)sizeof(value)) {
+        flock(fd, LOCK_UN);
+        close(fd);
+        return 0;
+    }
+    flock(fd, LOCK_UN);
+    close(fd);
+    return memcmp(value, "OPEN____", 8) == 0;
+}
+
 static int tx_low_control(const char *command)
 {
+    int starts_worker =
+        strcmp(command, TX_LOW_START) == 0 ||
+        strcmp(command, TX_LOW_RESTART) == 0 ||
+        strstr(command, "--start-for") != NULL;
+
+    if (starts_worker && !state_guard_is_open()) {
+        fprintf(stderr, "TX_LOW: aktivasi ditolak; payment state guard tidak OPEN.\n");
+        errno = EROFS;
+        return -1;
+    }
+
     int result = system(command);
 
     if (result == -1) {
@@ -393,7 +426,7 @@ static int write_all(int fd, const char *data, size_t len)
     return 0;
 }
 
-static int save_state(const PaymentState *s)
+static int save_state_file(const PaymentState *s)
 {
     char temp[160];
     char data[384];
@@ -485,6 +518,110 @@ static int save_state(const PaymentState *s)
         return -2; /* Rename succeeded; directory durability is uncertain. */
 
     return 0;
+}
+
+
+/* Persistent fail-closed guard around every payment-state replacement. */
+static int state_guard_write_locked(int fd, const char *value)
+{
+    struct stat st;
+    size_t offset = 0;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8)
+        return -1;
+
+    while (offset < 8) {
+        ssize_t n = pwrite(fd, value + offset, 8 - offset, (off_t)offset);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0)
+            return -1;
+        offset += (size_t)n;
+    }
+    return fsync(fd);
+}
+
+static int state_guard_reconcile_locked(int fd)
+{
+    char value[8];
+    struct stat st;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8 ||
+        pread(fd, value, sizeof(value), 0) != (ssize_t)sizeof(value))
+        return -1;
+
+    if (memcmp(value, "OPEN____", 8) == 0)
+        return 0;
+    if (memcmp(value, "BLOCKED_", 8) != 0)
+        return -1;
+
+    /* BLOCKED may mean a crash before or after rename; sync namespace first. */
+    if (coinpulse_sync_parent(STATE_FILE) < 0)
+        return -1;
+    return state_guard_write_locked(fd, "OPEN____");
+}
+
+static int state_guard_reconcile(void)
+{
+    int fd = open(STATE_GUARD_FILE, O_RDWR | O_NOFOLLOW);
+    int result;
+
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        return -1;
+    }
+    result = state_guard_reconcile_locked(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
+    return result;
+}
+
+static int save_state(const PaymentState *s)
+{
+    int fd = open(STATE_GUARD_FILE, O_RDWR | O_NOFOLLOW);
+    int result;
+
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        return -1;
+    }
+
+    if (state_guard_reconcile_locked(fd) < 0) {
+        result = -1;
+        goto out;
+    }
+
+    /* The guard must be durable before save_state_file can rename state. */
+    if (state_guard_write_locked(fd, "BLOCKED_") < 0) {
+        result = -1;
+        tx_low_stop_checked("payment state guard gagal dikunci");
+        goto out;
+    }
+
+    result = save_state_file(s);
+    if (result == -2) {
+        tx_low_stop_checked("payment state sync tidak pasti");
+        goto out;
+    }
+
+    /* -1 is guaranteed pre-rename, so the previous state is still intact. */
+    if (state_guard_write_locked(fd, "OPEN____") < 0) {
+        result = -2;
+        tx_low_stop_checked("payment state guard gagal dibuka kembali");
+        goto out;
+    }
+
+out:
+    flock(fd, LOCK_UN);
+    close(fd);
+    return result;
 }
 
 
@@ -2149,6 +2286,12 @@ static int recover_tx_low(void)
         return -1;
     }
 
+    /* Reopen an interrupted guard only after syncing the state directory. */
+    if (state_guard_reconcile() < 0) {
+        fprintf(stderr, "Recovery: payment state guard tetap tertutup.\n");
+        return -1;
+    }
+
     /* Proses antrean dan expiry sebelum membaca state. */
     if (expire_payment_session() < 0) {
         fprintf(stderr,
@@ -2233,6 +2376,11 @@ static int ensure_active_tx_low(void)
     int worker_markers;
     PaymentState state;
     long long now;
+
+    if (state_guard_reconcile() < 0) {
+        tx_low_stop_checked("payment state guard tertutup pada health check");
+        return -1;
+    }
 
     if (event_lockfd < 0)
         return -1;
