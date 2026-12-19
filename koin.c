@@ -325,7 +325,7 @@ static int baca_sequence(const Config *c, long long *id)
          */
         if (errno == ENOENT)
             fprintf(stderr,
-                    "Sequence tidak ditemukan; provisioning diperlukan\\n");
+                    "Sequence tidak ditemukan; provisioning diperlukan\n");
 
         else
             perror("Gagal membaca sequence");
