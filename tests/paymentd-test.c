@@ -260,6 +260,40 @@ static void test_balance_invariant(void)
           "state reader rejects persisted balances outside Rp500 multiples");
 }
 
+static void test_queue_rotation_recovery_after_rename(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    char event[160];
+
+    CHECK(save_state(&state) == 0,
+          "prepare active session for queue rotation recovery");
+
+    snprintf(event, sizeof(event),
+             "{\\"id\\":1,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n",
+             now);
+    write_text(EVENT_FILE, event);
+    write_text(SEQ_FILE, "1\\n");
+
+    /* Simulate a crash after EVENT_FILE was renamed to PENDING_FILE. */
+    CHECK(rename(EVENT_FILE, PENDING_FILE) == 0,
+          "simulate interruption immediately after queue rename");
+    CHECK(access(EVENT_FILE, F_OK) < 0,
+          "event file may be absent after interrupted rotation");
+
+    CHECK(flush_event_queue() == 0,
+          "queue flush recovers and processes renamed pending events");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "recovered queue credits the event exactly once");
+    CHECK(!exists(PENDING_FILE),
+          "recovered pending queue is removed after durable processing");
+    CHECK(exists(EVENT_FILE),
+          "empty event queue is recreated after interrupted rotation");
+}
+
 static void test_pending_replay_after_unlink_failure(void)
 {
     PaymentState state = active_fixture();
@@ -708,6 +742,7 @@ int main(void)
     reset_runtime();
     PaymentState state = active_fixture();
     CHECK(save_state(&state) == 0, "create baseline state for event tests");
+    test_queue_rotation_recovery_after_rename();
     test_pending_replay_after_unlink_failure();
     reset_runtime();
     test_directory_fsync_failure_replay();
