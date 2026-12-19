@@ -281,6 +281,38 @@ static void test_uncertain_state_sync_keeps_worker_blocked(void)
 }
 
 
+static void test_interrupted_state_temp_recovery(void)
+{
+    PaymentState state = active_fixture();
+    PaymentState loaded;
+    const char *temp = "test-runtime/payment-session.json.tmp";
+
+    CHECK(save_state(&state) == 0,
+          "prepare baseline state before interrupted temporary-file recovery");
+    write_text(temp, "{\\"active\\":1, partial");
+    write_text(STATE_GUARD_FILE, "BLOCKED_");
+
+    CHECK(state_guard_reconcile() == 0 && state_guard_is_open(),
+          "recovery reconciles a BLOCKED guard after an interrupted pre-rename write");
+    CHECK(!exists(temp),
+          "recovery removes the stale regular state temp file");
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "state persistence works again after stale temp recovery");
+    CHECK(load_state(&loaded) == 0 && loaded.balance == 500,
+          "new state replaces the baseline after interrupted-write recovery");
+
+    write_text("test-runtime/state-temp-target", "KEEP\\n");
+    CHECK(symlink("state-temp-target", temp) == 0,
+          "prepare symlink as an unexpected interrupted temp object");
+    write_text(STATE_GUARD_FILE, "BLOCKED_");
+    CHECK(state_guard_reconcile() < 0 && !state_guard_is_open(),
+          "recovery refuses a symlink at the state temp path and stays blocked");
+    CHECK(exists(temp),
+          "unexpected state temp symlink is preserved for manual inspection");
+    remove_if_present(temp);
+}
+
 static void test_recovery_respects_uncertain_guard(void)
 {
     PaymentState state = active_fixture();
@@ -982,6 +1014,8 @@ int main(void)
     test_guard_blocks_worker_activation();
     reset_runtime();
     test_uncertain_state_sync_keeps_worker_blocked();
+    reset_runtime();
+    test_interrupted_state_temp_recovery();
     reset_runtime();
     test_recovery_respects_uncertain_guard();
     reset_runtime();
