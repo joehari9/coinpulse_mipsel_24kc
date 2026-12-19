@@ -30,6 +30,7 @@ static int paymentd_test_fsync(int fd);
 #define LOCK_FILE "test-runtime/coin-events.lock"
 #define STATE_FILE "test-runtime/payment-session.json"
 #define STATE_LOCK_FILE "test-runtime/payment-state.lock"
+#define SEQ_FILE "test-runtime/coin-event-seq"
 #define CONFIG_FILE "test-runtime/koin.conf"
 #define TX_LOW_START "fake-tx-low-start"
 #define TX_LOW_RESTART "fake-tx-low-restart"
@@ -151,6 +152,8 @@ static void reset_runtime(void)
     remove_if_present("test-runtime/payment-session.json.tmp");
     remove_if_present(LOCK_FILE);
     remove_if_present(STATE_LOCK_FILE);
+    remove_if_present(SEQ_FILE);
+    write_text(SEQ_FILE, "0\n");
     test_worker_ready = 1;
     test_fail_rename = 0;
     test_fail_pending_unlink = 0;
@@ -210,6 +213,9 @@ static void write_event(unsigned long long id, long long timestamp,
              "{\"id\":%llu,\"time\":%lld,\"nominal\":%lld,\"pulsa\":1}\n",
              id, timestamp, nominal);
     write_text(PENDING_FILE, line);
+    char sequence[64];
+    snprintf(sequence, sizeof(sequence), "%llu\n", id);
+    write_text(SEQ_FILE, sequence);
 }
 
 static void test_missing_state_fails_closed(void)
@@ -364,6 +370,7 @@ static void test_out_of_order_events_are_held(void)
              "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now, now);
     write_text(PENDING_FILE, events);
+    write_text(SEQ_FILE, "2\n");
 
     CHECK(process_pending() < 0,
           "out-of-order event IDs are rejected before queue processing");
@@ -391,6 +398,7 @@ static void test_ordered_replay_with_old_events(void)
              "{\"id\":3,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now, now, now);
     write_text(PENDING_FILE, events);
+    write_text(SEQ_FILE, "3\n");
 
     CHECK(process_pending() == 0,
           "ordered pending queue accepts already processed replay prefix");
@@ -398,6 +406,45 @@ static void test_ordered_replay_with_old_events(void)
     CHECK(load_state(&loaded) == 0 &&
           loaded.balance == 500 && loaded.last_event_id == 3,
           "ordered replay skips old IDs and credits only the new event");
+}
+
+static void test_sequence_cannot_trail_state(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    state.last_event_id = 5;
+    CHECK(save_state(&state) == 0,
+          "prepare state with a previously processed event ID");
+    write_event(6, now, 500);
+    write_text(SEQ_FILE, "4\\n");
+
+    CHECK(process_pending() < 0,
+          "sequence lower than last_event_id blocks pending processing");
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 0 && loaded.last_event_id == 5,
+          "stale sequence cannot alter credited balance or state");
+    CHECK(exists(PENDING_FILE),
+          "pending queue remains intact for manual recovery");
+}
+
+static void test_missing_sequence_fails_closed(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    CHECK(save_state(&state) == 0,
+          "prepare active session for missing sequence test");
+    write_event(1, now, 500);
+    remove_if_present(SEQ_FILE);
+
+    CHECK(process_pending() < 0,
+          "missing sequence blocks pending processing");
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 && loaded.balance == 0 &&
+          loaded.last_event_id == 0,
+          "missing sequence cannot credit or advance payment state");
+    CHECK(exists(PENDING_FILE),
+          "pending queue is retained when sequence is missing");
 }
 
 static void test_invalid_denomination(void)
@@ -599,6 +646,8 @@ int main(void)
     test_ordered_replay_with_old_events();
 
     reset_runtime();
+    test_sequence_cannot_trail_state();
+    test_missing_sequence_fails_closed();
     test_invalid_denomination();
     test_malformed_complete_event_is_held();
     test_incomplete_tail_quarantine();
