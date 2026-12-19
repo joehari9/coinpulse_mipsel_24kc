@@ -246,6 +246,18 @@ static void test_guard_blocks_worker_activation(void)
           "closed state guard blocks deadline-based TX_LOW recovery");
     CHECK(tx_low_control(TX_LOW_STOP) == 0,
           "closed state guard still permits TX_LOW stop");
+
+    remove_if_present(STATE_GUARD_FILE);
+    test_worker_ready = 0;
+    CHECK(tx_low_control(TX_LOW_START) < 0 && !test_worker_ready,
+          "missing state guard blocks TX_LOW activation");
+
+    write_text(STATE_GUARD_FILE, "UNKNOWN_");
+    CHECK(tx_low_control(TX_LOW_RESTART) < 0 && !test_worker_ready,
+          "malformed state guard blocks TX_LOW activation");
+
+    CHECK(tx_low_control(TX_LOW_STOP) == 0,
+          "TX_LOW stop remains permitted with a missing or malformed guard");
 }
 
 static void test_uncertain_state_sync_keeps_worker_blocked(void)
