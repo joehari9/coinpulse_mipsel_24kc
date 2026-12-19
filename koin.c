@@ -318,10 +318,17 @@ static int baca_sequence(const Config *c, long long *id)
     FILE *f = fopen(c->seq_file, "r");
 
     if (!f) {
+        /*
+         * Sequence yang hilang tidak boleh dianggap sebagai instalasi
+         * pertama: ID yang pernah direservasi mungkin sudah hilang.
+         * Provisioning awal harus membuat file sequence secara eksplisit.
+         */
         if (errno == ENOENT)
-            return 0;
+            fprintf(stderr,
+                    "Sequence tidak ditemukan; provisioning diperlukan\\n");
 
-        perror("Gagal membaca sequence");
+        else
+            perror("Gagal membaca sequence");
         return -1;
     }
 
