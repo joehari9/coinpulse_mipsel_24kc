@@ -121,6 +121,10 @@ static void test_event_tail_recovery(void)
     if (fp) fclose(fp);
     CHECK(quarantine_ok, "torn event bytes are preserved in the bad-event quarantine");
 
+    const char *overflow_id = "{\"id\":9223372036854775808,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}";
+    CHECK(!event_tail_is_complete(overflow_id, strlen(overflow_id)),
+          "event ID above signed sequence range is rejected");
+
     unlink(event_path);
     unlink(bad_path);
 }
