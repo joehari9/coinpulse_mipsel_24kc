@@ -36,7 +36,7 @@ jobs:
             exit 1
           fi
           grep -q 'or "10.10.10.1"' sse-server-paymentd.lua
-          grep -q 'local PORT = 8080' sse-server-paymentd.lua
+          grep -q 'or 8080' sse-server-paymentd.lua
           grep -q 'http://10.10.10.1:8080/events' koin.js
           test "$(grep -c 'function stopEvents' koin.js)" -eq 1
           if grep -q 'window.location.hostname.*8080/events' koin.js; then
