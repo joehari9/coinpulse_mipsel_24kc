@@ -289,7 +289,7 @@ static void test_interrupted_state_temp_recovery(void)
 
     CHECK(save_state(&state) == 0,
           "prepare baseline state before interrupted temporary-file recovery");
-    write_text(temp, "{\\"active\\":1, partial");
+    write_text(temp, "partial");
     write_text(STATE_GUARD_FILE, "BLOCKED_");
 
     CHECK(state_guard_reconcile() == 0 && state_guard_is_open(),
@@ -302,7 +302,7 @@ static void test_interrupted_state_temp_recovery(void)
     CHECK(load_state(&loaded) == 0 && loaded.balance == 500,
           "new state replaces the baseline after interrupted-write recovery");
 
-    write_text("test-runtime/state-temp-target", "KEEP\\n");
+    write_text("test-runtime/state-temp-target", "KEEP\n");
     CHECK(symlink("state-temp-target", temp) == 0,
           "prepare symlink as an unexpected interrupted temp object");
     write_text(STATE_GUARD_FILE, "BLOCKED_");
