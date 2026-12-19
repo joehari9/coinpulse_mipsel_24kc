@@ -31,6 +31,7 @@ static int paymentd_test_fsync(int fd);
 #define PENDING_FILE "test-runtime/coin-events.pending"
 #define LOCK_FILE "test-runtime/coin-events.lock"
 #define STATE_FILE "test-runtime/payment-session.json"
+#define STATE_GUARD_FILE "test-runtime/payment-state.guard"
 #define STATE_LOCK_FILE "test-runtime/payment-state.lock"
 #define SEQ_FILE "test-runtime/coin-event-seq"
 #define CONFIG_FILE "test-runtime/koin.conf"
@@ -151,6 +152,7 @@ static void reset_runtime(void)
     remove_if_present(EVENT_FILE);
     remove_if_present(PENDING_FILE);
     remove_if_present(STATE_FILE);
+    remove_if_present(STATE_GUARD_FILE);
     remove_if_present("test-runtime/payment-session.json.tmp");
     remove_if_present("test-runtime/state-temp-target");
     remove_if_present(LOCK_FILE);
@@ -159,6 +161,7 @@ static void reset_runtime(void)
     remove_if_present(PAYMENTD_READY_LOCK_FILE);
     remove_if_present(SEQ_FILE);
     write_text(SEQ_FILE, "0\n");
+    write_text(STATE_GUARD_FILE, "OPEN____");
     test_worker_ready = 1;
     test_fail_rename = 0;
     test_fail_pending_unlink = 0;
@@ -223,6 +226,46 @@ static void write_event(unsigned long long id, long long timestamp,
     char sequence[64];
     snprintf(sequence, sizeof(sequence), "%llu\n", id);
     write_text(SEQ_FILE, sequence);
+}
+
+
+static void test_guard_blocks_worker_activation(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare active state before closing persistent guard");
+    write_text(STATE_GUARD_FILE, "BLOCKED_");
+
+    test_worker_ready = 0;
+    CHECK(tx_low_control(TX_LOW_START) < 0 && !test_worker_ready,
+          "closed state guard blocks direct TX_LOW start");
+    CHECK(tx_low_control(TX_LOW_RESTART) < 0 && !test_worker_ready,
+          "closed state guard blocks TX_LOW restart");
+    CHECK(tx_low_control(TX_LOW_BIN " --start-for 30 >/dev/null 2>&1 &") < 0 &&
+          !test_worker_ready,
+          "closed state guard blocks deadline-based TX_LOW recovery");
+    CHECK(tx_low_control(TX_LOW_STOP) == 0,
+          "closed state guard still permits TX_LOW stop");
+}
+
+static void test_uncertain_state_sync_keeps_worker_blocked(void)
+{
+    PaymentState state = active_fixture();
+    CHECK(save_state(&state) == 0,
+          "prepare active state for guarded directory-sync failure");
+
+    state.balance = 500;
+    test_fail_directory_fsync = 1;
+    CHECK(save_state(&state) == -2,
+          "directory-sync uncertainty returns the fail-closed result");
+    CHECK(!state_guard_is_open(),
+          "directory-sync uncertainty leaves persistent guard closed");
+
+    test_worker_ready = 0;
+    CHECK(tx_low_control(TX_LOW_START) < 0 && !test_worker_ready,
+          "uncertain state cannot reactivate TX_LOW");
+    CHECK(state_guard_reconcile() == 0 && state_guard_is_open(),
+          "successful later directory sync safely reconciles the guard");
 }
 
 static void test_shutdown_signal_interrupts_accept(void)
@@ -886,6 +929,8 @@ static void test_daemon_single_instance_lock(void)
 
 int main(void)
 {
+    test_guard_blocks_worker_activation();
+    test_uncertain_state_sync_keeps_worker_blocked();
     test_shutdown_signal_interrupts_accept();
     reset_runtime();
     test_paymentd_readiness_lock_lifecycle();
