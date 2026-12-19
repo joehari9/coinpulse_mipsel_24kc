@@ -171,7 +171,7 @@ local ok, failure = pcall(function()
     assert(reconnected:find("event: status", 1, true),
         "reconnected client received an unexpected frame")
 
-    print("PASS: no-client idle, initial event, change notification, readiness filtering, heartbeat, disconnect cleanup, reconnect")
+    print("PASS: no-client idle, initial event, change notification, readiness filtering, heartbeat, statusd recovery, disconnect cleanup, reconnect")
 end)
 
 if client then client:close() end
