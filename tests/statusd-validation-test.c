@@ -4,6 +4,11 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+#define STATE_FILE "test-runtime/status.json"
+#define STATE_LOCK_FILE "test-runtime/status.lock"
 
 #define main statusd_daemon_main
 #include "../statusd.c"
@@ -32,6 +37,10 @@ static PaymentState clean_state(void)
 int main(void)
 {
     PaymentState s;
+    mkdir("test-runtime", 0700);
+    unlink(STATE_FILE);
+    CHECK(read_state(&s) < 0,
+          "missing payment state is reported unavailable, not zero balance");
 
     s = clean_state();
     CHECK(validate_state(&s, 11) == 0,
