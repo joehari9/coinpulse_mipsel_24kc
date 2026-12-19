@@ -251,10 +251,26 @@ static int read_state(PaymentState *state)
     lockfd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
     if (lockfd < 0)
         return -1;
-    while (flock(lockfd, LOCK_SH) < 0) {
+    /*
+     * statusd serves clients synchronously. Never let a delayed writer
+     * hold the read-only status endpoint indefinitely: fail closed and
+     * let SSE retry on its next poll.
+     */
+    int attempt;
+    for (attempt = 0; attempt < 20; attempt++) {
+        if (flock(lockfd, LOCK_SH | LOCK_NB) == 0)
+            break;
         if (errno == EINTR)
             continue;
+        if (errno != EWOULDBLOCK && errno != EAGAIN) {
+            close(lockfd);
+            return -1;
+        }
+        usleep(10000);
+    }
+    if (attempt == 20) {
         close(lockfd);
+        errno = ETIMEDOUT;
         return -1;
     }
 
