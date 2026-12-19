@@ -38,6 +38,7 @@ jobs:
           grep -q 'local HOST = "10.10.10.1"' sse-server-paymentd.lua
           grep -q 'local PORT = 8080' sse-server-paymentd.lua
           grep -q 'http://10.10.10.1:8080/events' koin.js
+          grep -q 'function stopEvents' koin.js
           if grep -q 'window.location.hostname.*8080/events' koin.js; then
             echo "SSE URL must use the configured notification host, not the portal hostname."
             exit 1

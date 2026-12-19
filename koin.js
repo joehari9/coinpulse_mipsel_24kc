@@ -216,6 +216,12 @@
         });
     }
 
+    function stopEvents() {
+        if (!eventSource) return;
+        eventSource.close();
+        eventSource = null;
+    }
+
     function startStatusUpdates() {
         window.koinSessionActive = true;
         updateStatus();
