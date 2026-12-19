@@ -51,8 +51,10 @@ if [ -e "$MARKER" ]; then
     command -v jsonfilter >/dev/null 2>&1 ||
         fail "jsonfilter tidak tersedia; tidak bisa memvalidasi state lama."
     for field in active balance last_event_id started_at expires_at coin_deadline owner_ip owner_mac committed paid_amount committed_at; do
-        jsonfilter -i "$STATE_FILE" -e "@.$field" >/dev/null 2>&1 ||
-            fail "state tidak valid atau field $field hilang; perlu audit manual."
+        field_value=$(jsonfilter -i "$STATE_FILE" -e "@.$field" 2>/dev/null) ||
+            fail "state tidak valid atau field $field tidak dapat dibaca."
+        [ -n "$field_value" ] ||
+            fail "field state $field kosong/hilang; perlu audit manual."
     done
 
     sequence_value=$(cat "$SEQ_FILE") ||
