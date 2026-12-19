@@ -68,6 +68,17 @@ int main(void)
     char temp_path[256];
     char target_path[] = "test-runtime/sequence-temp-target";
     snprintf(temp_path, sizeof(temp_path), "%s.tmp", cfg.seq_file);
+
+    write_sequence(cfg.seq_file, "123\\n");
+    write_sequence(temp_path, "partial");
+    CHECK(simpan_sequence(&cfg, 124) == 0,
+          "sequence writer recovers a stale regular temp after interrupted write");
+    long long recovered_id = -1;
+    CHECK(baca_sequence(&cfg, &recovered_id) == 0 && recovered_id == 124,
+          "sequence update succeeds with the next ID after stale temp recovery");
+    CHECK(access(temp_path, F_OK) < 0,
+          "stale sequence temp is removed before the atomic replacement");
+
     write_sequence(target_path, "KEEP\\n");
     CHECK(symlink("sequence-temp-target", temp_path) == 0,
           "prepare symlink at the predictable sequence temporary path");
@@ -81,6 +92,12 @@ int main(void)
           "sequence writer does not truncate the symlink target");
     CHECK(unlink(temp_path) == 0,
           "remove isolated sequence temporary symlink after test");
+    CHECK(mkdir(temp_path, 0700) == 0,
+          "prepare unexpected directory at the sequence temp path");
+    CHECK(simpan_sequence(&cfg, 125) < 0,
+          "sequence writer refuses an unexpected directory at the temp path");
+    CHECK(rmdir(temp_path) == 0,
+          "remove isolated unexpected sequence temp directory");
     unlink(target_path);
 
     unlink(target_path);
