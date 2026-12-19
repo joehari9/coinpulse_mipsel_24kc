@@ -131,6 +131,16 @@ static void reset_runtime(void)
     tx_low_reconciled_event_id = 0;
     tx_low_reconciled_valid = 0;
     coin_window_duration = 60;
+
+    /* Each isolated test starts from an explicitly provisioned empty state. */
+    PaymentState initial;
+    memset(&initial, 0, sizeof(initial));
+    snprintf(initial.owner_ip, sizeof(initial.owner_ip), "-");
+    snprintf(initial.owner_mac, sizeof(initial.owner_mac), "-");
+    if (save_state(&initial) < 0) {
+        perror("provision test state");
+        exit(2);
+    }
 }
 
 static void write_text(const char *path, const char *text)
@@ -172,6 +182,18 @@ static void write_event(unsigned long long id, long long timestamp,
              "{\"id\":%llu,\"time\":%lld,\"nominal\":%lld,\"pulsa\":1}\n",
              id, timestamp, nominal);
     write_text(PENDING_FILE, line);
+}
+
+static void test_missing_state_fails_closed(void)
+{
+    PaymentState state;
+    remove_if_present(STATE_FILE);
+    errno = 0;
+
+    CHECK(load_state(&state) < 0,
+          "missing payment state fails closed instead of creating a blank session");
+    CHECK(!exists(STATE_FILE),
+          "missing payment state is not silently recreated");
 }
 
 static void test_balance_invariant(void)
@@ -477,6 +499,9 @@ static void test_startup_recovery(void)
 
 int main(void)
 {
+    reset_runtime();
+    test_missing_state_fails_closed();
+
     reset_runtime();
     test_balance_invariant();
 
