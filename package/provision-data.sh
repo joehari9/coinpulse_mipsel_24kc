@@ -100,30 +100,24 @@ umask 077
 mkdir -p "$DATA_DIR"
 chmod 0700 "$DATA_DIR"
 
-tmp_state="$STATE_FILE.new"
-tmp_seq="$SEQ_FILE.new"
-tmp_event="$EVENT_FILE.new"
-tmp_event_lock="$EVENT_LOCK.new"
-tmp_state_lock="$STATE_LOCK.new"
-tmp_marker="$MARKER.new"
+# Stage all initial files inside a private directory created atomically.
+# A stale path or symlink at this name makes mkdir fail; cleanup can only
+# remove the directory created by this invocation.
+tmp_dir="$DATA_DIR/.provision.$"
+mkdir "$tmp_dir" || fail "direktori staging sudah ada/tidak dapat dibuat: $tmp_dir"
 
-# Never overwrite or clean up leftovers from an earlier interrupted run.
-for temporary in "$tmp_state" "$tmp_seq" "$tmp_event" \
-                 "$tmp_event_lock" "$tmp_state_lock" "$tmp_marker"; do
-    ! path_present "$temporary" ||
-        fail "file sementara sudah ada: $temporary. Audit manual diperlukan."
-done
+tmp_state="$tmp_dir/payment-session.json"
+tmp_seq="$tmp_dir/coin-event-seq"
+tmp_event="$tmp_dir/coin-events.log"
+tmp_event_lock="$tmp_dir/coin-events.lock"
+tmp_state_lock="$tmp_dir/payment-state.lock"
+tmp_marker="$tmp_dir/.provisioned"
 
 cleanup() {
-    rm -f "$tmp_state" "$tmp_seq" "$tmp_event" \
-          "$tmp_event_lock" "$tmp_state_lock" "$tmp_marker"
+    rm -rf "$tmp_dir"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-
-# Shell noclobber uses exclusive creation for the following redirections.
-# This closes the check-then-open window: a raced-in file or symlink is not followed.
-set -C
 
 printf '%s\n' '{"active":0,"balance":0,"last_event_id":0,"started_at":0,"expires_at":0,"coin_deadline":0,"owner_ip":"-","owner_mac":"-","committed":0,"paid_amount":0,"committed_at":0}' > "$tmp_state"
 printf '0\n' > "$tmp_seq"
