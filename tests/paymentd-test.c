@@ -631,6 +631,33 @@ static void test_cancel_does_not_restart_after_uncertain_state_sync(void)
           "published CANCEL state remains cleared after directory sync error");
 }
 
+static void test_commit_stops_worker_after_uncertain_state_sync(void)
+{
+    PaymentState state = active_fixture();
+    char response[512];
+
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare active balance before ambiguous COMMIT persistence");
+
+    test_worker_ready = 1;
+    test_fail_directory_fsync = 1;
+
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+
+    CHECK(strstr(response, "state_sync_uncertain") != NULL,
+          "COMMIT reports uncertain directory sync after state rename");
+    CHECK(!test_worker_ready,
+          "COMMIT stops TX_LOW after committed state was published");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 1 && loaded.paid_amount == 500 &&
+          loaded.balance == 0,
+          "published committed payment remains available for retry");
+}
+
 static void test_commit_ack_idempotency(void)
 {
     PaymentState state = active_fixture();
@@ -798,6 +825,7 @@ int main(void)
 
     reset_runtime();
     test_cancel_does_not_restart_after_uncertain_state_sync();
+    test_commit_stops_worker_after_uncertain_state_sync();
     test_commit_ack_idempotency();
 
     reset_runtime();
