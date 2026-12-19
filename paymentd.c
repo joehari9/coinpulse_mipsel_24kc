@@ -2890,13 +2890,20 @@ int main(void)
         return 1;
     }
 
+    if (!running) {
+        int stop_result = tx_low_stop_checked("startup interrupted");
+        close(socket_fd);
+        unlink(SOCKET_FILE);
+        return stop_result == 0 ? 0 : 1;
+    }
+
     ready_lock_fd = acquire_ready_lock();
     if (ready_lock_fd < 0) {
         fprintf(stderr,
-                "Paymentd: gagal menandai readiness; TX_LOW dihentikan.\\n");
+                "Paymentd: gagal menandai readiness; TX_LOW dihentikan.\n");
         if (tx_low_stop_checked("readiness lock failure") < 0)
             fprintf(stderr,
-                    "CRITICAL: TX_LOW belum terkonfirmasi STOP.\\n");
+                    "CRITICAL: TX_LOW belum terkonfirmasi STOP.\n");
         close(socket_fd);
         unlink(SOCKET_FILE);
         return 1;
