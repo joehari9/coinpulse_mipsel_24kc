@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 
 #include "coinpulse_paths.h"
 
@@ -287,6 +288,29 @@ static int write_all(int fd, const char *data, size_t len)
     return 0;
 }
 
+/*
+ * A crash before sequence rename can leave a stale regular temp file.
+ * The caller holds the shared event lock, so no other sequence writer can
+ * own this path. Never follow or automatically remove symlinks/directories.
+ */
+static int sequence_temp_recover(const char *temp)
+{
+    struct stat st;
+
+    if (lstat(temp, &st) < 0)
+        return errno == ENOENT ? 0 : -1;
+
+    if (!S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    if (unlink(temp) < 0)
+        return -1;
+
+    return coinpulse_sync_parent(temp);
+}
+
 /* Menyimpan nomor event secara atomik */
 static int simpan_sequence(const Config *c, long long id)
 {
@@ -302,7 +326,15 @@ static int simpan_sequence(const Config *c, long long id)
     if (len < 0 || len >= (int)sizeof(data))
         return -1;
 
-    /* Refuse stale files and symlinks; never truncate an unexpected path. */
+    /*
+     * Recover only a stale regular temp left by an interrupted prior write.
+     * Unexpected object types remain untouched and fail closed.
+     */
+    if (sequence_temp_recover(temp) < 0) {
+        perror("Gagal memulihkan sequence sementara");
+        return -1;
+    }
+
     int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
     if (fd < 0) {
