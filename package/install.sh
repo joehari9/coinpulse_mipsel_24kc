@@ -21,6 +21,12 @@ atomic_copy() {
     destination_name="${destination##*/}"
     temporary="$destination_dir/.${destination_name}.new.${PPID}"
 
+    # Do not truncate a stale or unexpected temporary file from another run.
+    if [ -e "$temporary" ] || [ -L "$temporary" ]; then
+        echo "ERROR: file sementara sudah ada: $temporary" >&2
+        return 1
+    fi
+
     if ! cp "$source_file" "$temporary"; then
         rm -f "$temporary"
         return 1
