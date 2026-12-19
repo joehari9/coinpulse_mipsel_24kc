@@ -20,7 +20,7 @@ atomic_copy() {
     mode="$3"
     destination_dir="${destination%/*}"
     destination_name="${destination##*/}"
-    stage_dir="$destination_dir/.${destination_name}.stage.$"
+    stage_dir="$destination_dir/.${destination_name}.stage.${PPID}"
 
     # mkdir is exclusive: never copy through a pre-existing file or symlink.
     if ! mkdir "$stage_dir"; then
