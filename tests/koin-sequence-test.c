@@ -83,6 +83,28 @@ int main(void)
           "remove isolated sequence temporary symlink after test");
     unlink(target_path);
 
+    unlink(target_path);
+
+    snprintf(cfg.json_file, sizeof(cfg.json_file),
+             "test-runtime/koin-status.json");
+    char json_temp[256];
+    snprintf(json_temp, sizeof(json_temp), "%s.tmp", cfg.json_file);
+    char json_target[] = "test-runtime/json-temp-target";
+    write_sequence(json_target, "KEEP\\n");
+    CHECK(symlink("json-temp-target", json_temp) == 0,
+          "prepare symlink at the predictable status JSON temporary path");
+    simpan_json(&cfg);
+    FILE *json_target_fp = fopen(json_target, "r");
+    char json_target_value[32] = {0};
+    int json_target_ok = json_target_fp &&
+        fgets(json_target_value, sizeof(json_target_value), json_target_fp) != NULL;
+    if (json_target_fp) fclose(json_target_fp);
+    CHECK(json_target_ok && strcmp(json_target_value, "KEEP\\n") == 0,
+          "status JSON writer does not truncate a symlink target");
+    CHECK(unlink(json_temp) == 0,
+          "remove isolated status JSON temporary symlink after test");
+    unlink(json_target);
+
     unlink(cfg.seq_file);
     long long id = -99;
     int result = baca_sequence(&cfg, &id);
