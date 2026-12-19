@@ -72,6 +72,28 @@ static void test_event_tail_recovery(void)
     CHECK(access(bad_path, F_OK) < 0,
           "complete event recovery does not quarantine valid credit data");
 
+    /*
+     * paymentd accepts any positive nominal as a syntactically valid event;
+     * its business rules decide later whether the amount is creditable.
+     */
+    unlink(event_path);
+    write_sequence(event_path,
+                   "{\"id\":8,\"time\":1700000000,\"nominal\":250,\"pulsa\":1}");
+    fd = open(event_path, O_RDWR | O_APPEND);
+    CHECK(fd >= 0, "open complete event with a non-creditable nominal");
+    if (fd >= 0) {
+        CHECK(recover_event_tail(fd, bad_path) == 0,
+              "syntactically valid event is not rejected by recovery business rules");
+        close(fd);
+    }
+    memset(buffer, 0, sizeof(buffer));
+    fp = fopen(event_path, "r");
+    int noncreditable_ok = fp && fgets(buffer, sizeof(buffer), fp) &&
+        strcmp(buffer, "{\"id\":8,\"time\":1700000000,\"nominal\":250,\"pulsa\":1}\n") == 0;
+    if (fp) fclose(fp);
+    CHECK(noncreditable_ok,
+          "non-creditable but valid event remains in the active queue");
+
     memset(buffer, 0, sizeof(buffer));
     unlink(event_path);
     unlink(bad_path);
