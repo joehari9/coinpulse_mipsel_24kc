@@ -278,6 +278,34 @@ static void test_pending_replay_after_unlink_failure(void)
           "pending file is removed after successful replay");
 }
 
+static void test_directory_fsync_failure_replay(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    CHECK(save_state(&state) == 0,
+          "prepare active session for directory fsync failure test");
+    write_event(1, now, 500);
+
+    test_fail_directory_fsync = 1;
+    CHECK(process_pending() < 0,
+          "directory fsync failure is reported during state persistence");
+    CHECK(exists(PENDING_FILE),
+          "pending event is retained when state directory sync fails");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "renamed state remains readable after reported directory sync failure");
+
+    CHECK(process_pending() == 0,
+          "pending replay succeeds after transient directory sync failure");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 500 && loaded.last_event_id == 1,
+          "directory sync retry never credits the same event twice");
+    CHECK(!exists(PENDING_FILE),
+          "pending is removed only after replay and directory sync succeed");
+}
+
 static void test_state_save_failure(void)
 {
     long long now = (long long)time(NULL);
@@ -537,6 +565,9 @@ int main(void)
     PaymentState state = active_fixture();
     CHECK(save_state(&state) == 0, "create baseline state for event tests");
     test_pending_replay_after_unlink_failure();
+    reset_runtime();
+    test_directory_fsync_failure_replay();
+    reset_runtime();
     test_state_save_failure();
     test_out_of_order_events_are_held();
 
