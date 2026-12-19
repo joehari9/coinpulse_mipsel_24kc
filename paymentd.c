@@ -1082,7 +1082,7 @@ static int validate_pending_order(FILE *fp, unsigned long long sequence)
         if (id > sequence) {
             fprintf(stderr,
                     "Pending event ID %llu melebihi sequence tersimpan %llu. "
-                    "Pending ditahan tanpa perubahan saldo.\\n",
+                    "Pending ditahan tanpa perubahan saldo.\n",
                     id, sequence);
             result = -1;
             break;
