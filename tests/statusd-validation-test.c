@@ -15,6 +15,7 @@
 #define DAEMON_LOCK_FILE "test-runtime/statusd.lock"
 #define STATE_FILE "test-runtime/status.json"
 #define STATE_LOCK_FILE "test-runtime/status.lock"
+#define PAYMENTD_READY_LOCK_FILE "test-runtime/paymentd-ready.lock"
 
 #define main statusd_daemon_main
 #include "../statusd.c"
@@ -54,6 +55,25 @@ static int bind_test_socket(void)
         return -1;
     }
     return fd;
+}
+
+
+static void test_paymentd_readiness_lock(void)
+{
+    int fd = open(PAYMENTD_READY_LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    CHECK(fd >= 0, "create isolated paymentd readiness lock fixture");
+    if (fd < 0)
+        return;
+    CHECK(paymentd_is_ready() == 0,
+          "statusd reports paymentd not ready when no daemon holds the readiness lock");
+    CHECK(flock(fd, LOCK_EX | LOCK_NB) == 0,
+          "simulate paymentd holding the readiness lock after recovery");
+    CHECK(paymentd_is_ready() == 1,
+          "statusd reports paymentd ready only while its readiness lock is held");
+    flock(fd, LOCK_UN);
+    close(fd);
+    CHECK(paymentd_is_ready() == 0,
+          "statusd returns to not-ready after paymentd releases the readiness lock");
 }
 
 static void test_busy_state_lock_fails_closed(void)
@@ -164,6 +184,7 @@ int main(void)
 {
     PaymentState s;
     mkdir("test-runtime", 0700);
+    test_paymentd_readiness_lock();
     test_busy_state_lock_fails_closed();
     test_statusd_single_instance_lock();
     test_stale_socket_recovery();
@@ -173,6 +194,7 @@ int main(void)
     unlink(DAEMON_LOCK_FILE);
     unlink(STATE_FILE);
     unlink(STATE_LOCK_FILE);
+    unlink(PAYMENTD_READY_LOCK_FILE);
     CHECK(read_state(&s) < 0,
           "missing payment state is reported unavailable, not zero balance");
 
