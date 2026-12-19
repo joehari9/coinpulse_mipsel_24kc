@@ -2,6 +2,7 @@
 # Hotspot Koin Mini - installer for the new-router package.
 # Installs files only. It does NOT enable or start services.
 set -eu
+umask 077
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 PACKAGE_ROOT="$SCRIPT_DIR"
 BACKUP_DIR="/root/backup-hotspot-koin-$(date +%Y%m%d-%H%M%S)"
@@ -19,26 +20,28 @@ atomic_copy() {
     mode="$3"
     destination_dir="${destination%/*}"
     destination_name="${destination##*/}"
-    temporary="$destination_dir/.${destination_name}.new.${PPID}"
+    stage_dir="$destination_dir/.${destination_name}.stage.${PPID}"
 
-    # Do not truncate a stale or unexpected temporary file from another run.
-    if [ -e "$temporary" ] || [ -L "$temporary" ]; then
-        echo "ERROR: file sementara sudah ada: $temporary" >&2
+    # mkdir is exclusive: never copy through a pre-existing file or symlink.
+    if ! mkdir "$stage_dir"; then
+        echo "ERROR: direktori staging sudah ada/tidak dapat dibuat: $stage_dir" >&2
         return 1
     fi
+    temporary="$stage_dir/$destination_name"
 
     if ! cp "$source_file" "$temporary"; then
-        rm -f "$temporary"
+        rm -rf "$stage_dir"
         return 1
     fi
     if ! chmod "$mode" "$temporary"; then
-        rm -f "$temporary"
+        rm -rf "$stage_dir"
         return 1
     fi
     if ! mv -f "$temporary" "$destination"; then
-        rm -f "$temporary"
+        rm -rf "$stage_dir"
         return 1
     fi
+    rmdir "$stage_dir"
 }
 
 [ "$(id -u)" = "0" ] || { echo "ERROR: jalankan sebagai root."; exit 1; }
