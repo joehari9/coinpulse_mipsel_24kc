@@ -433,7 +433,7 @@ static void test_sequence_cannot_trail_state(void)
 static void test_sequence_file_is_canonical(void)
 {
     write_text(SEQ_FILE, "0\n");
-    CHECK(validate_sequence_floor(0) == 0,
+    CHECK(validate_sequence_floor(0, NULL) == 0,
           "canonical one-line sequence is accepted");
 
     const char *invalid[] = {
@@ -457,8 +457,28 @@ static void test_sequence_file_is_canonical(void)
 
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         write_text(SEQ_FILE, invalid[i]);
-        CHECK(validate_sequence_floor(0) < 0, labels[i]);
+        CHECK(validate_sequence_floor(0, NULL) < 0, labels[i]);
     }
+}
+
+static void test_pending_id_cannot_exceed_sequence(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    state.last_event_id = 4;
+    CHECK(save_state(&state) == 0,
+          "prepare state before a potentially reused pending event ID");
+    write_event(6, now, 500);
+    write_text(SEQ_FILE, "5\\n");
+
+    CHECK(process_pending() < 0,
+          "pending event ID above stored sequence is rejected");
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.balance == 0 && loaded.last_event_id == 4,
+          "event beyond sequence cannot change balance or last_event_id");
+    CHECK(exists(PENDING_FILE),
+          "pending event beyond sequence remains available for audit");
 }
 
 static void test_missing_sequence_fails_closed(void)
@@ -682,6 +702,7 @@ int main(void)
     test_sequence_cannot_trail_state();
     test_missing_sequence_fails_closed();
     test_sequence_file_is_canonical();
+    test_pending_id_cannot_exceed_sequence();
     test_invalid_denomination();
     test_malformed_complete_event_is_held();
     test_incomplete_tail_quarantine();
