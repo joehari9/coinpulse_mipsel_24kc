@@ -797,10 +797,10 @@ static void test_startup_recovery_flushes_coin_event_before_deadline(void)
           "prepare active session before startup event recovery");
 
     snprintf(event, sizeof(event),
-             "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\\n",
+             "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now);
     write_text(EVENT_FILE, event);
-    write_text(SEQ_FILE, "1\\n");
+    write_text(SEQ_FILE, "1\n");
     test_worker_ready = 0;
 
     CHECK(recover_tx_low() == 0,
