@@ -434,6 +434,120 @@ static int baca_sequence(const Config *c, long long *id)
 }
 
 /*
+ * Recover a torn final append while the shared event lock is held.
+ * A complete JSON record missing only its newline is completed in place.
+ * An incomplete tail is durably quarantined before it is removed.
+ */
+static int event_tail_is_complete(const char *tail, size_t len)
+{
+    char input[256];
+    char canonical[256];
+    unsigned long long id;
+    long long timestamp, nominal;
+    int pulses, used = -1;
+    int n;
+
+    if (len == 0 || len >= sizeof(input) || tail[len - 1] != '}')
+        return 0;
+
+    memcpy(input, tail, len);
+    input[len] = '\0';
+
+    if (sscanf(input,
+               "{\"id\":%llu,\"time\":%lld,\"nominal\":%lld,\"pulsa\":%d}%n",
+               &id, &timestamp, &nominal, &pulses, &used) != 4 ||
+        used < 0 || (size_t)used != len ||
+        id == 0 || timestamp <= 0 || nominal < 500 ||
+        nominal % 500 != 0 || pulses <= 0)
+        return 0;
+
+    n = snprintf(canonical, sizeof(canonical),
+                 "{\"id\":%llu,\"time\":%lld,\"nominal\":%lld,\"pulsa\":%d}",
+                 id, timestamp, nominal, pulses);
+
+    return n >= 0 && (size_t)n == len &&
+           memcmp(canonical, tail, len) == 0;
+}
+
+static int recover_event_tail(int event_fd, const char *bad_path)
+{
+    struct stat st;
+    char tail[256];
+    off_t start;
+    size_t scan, tail_offset = 0, tail_len;
+    ssize_t got;
+    int found_newline = 0;
+
+    if (fstat(event_fd, &st) < 0 || !S_ISREG(st.st_mode))
+        return -1;
+    if (st.st_size == 0)
+        return 0;
+
+    char last;
+    got = pread(event_fd, &last, 1, st.st_size - 1);
+    if (got != 1)
+        return -1;
+    if (last == '\n')
+        return 0;
+
+    scan = st.st_size < (off_t)sizeof(tail) ?
+           (size_t)st.st_size : sizeof(tail);
+    start = st.st_size - (off_t)scan;
+    got = pread(event_fd, tail, scan, start);
+    if (got != (ssize_t)scan)
+        return -1;
+
+    for (size_t i = scan; i > 0; i--) {
+        if (tail[i - 1] == '\n') {
+            tail_offset = i;
+            found_newline = 1;
+            break;
+        }
+    }
+
+    if (!found_newline && st.st_size > (off_t)sizeof(tail)) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+
+    tail_len = scan - tail_offset;
+    if (tail_len == 0)
+        return 0;
+
+    if (event_tail_is_complete(tail + tail_offset, tail_len)) {
+        if (write_all(event_fd, "\n", 1) < 0 || fsync(event_fd) < 0)
+            return -1;
+        return 0;
+    }
+
+    int badfd = open(bad_path,
+                     O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    if (badfd < 0)
+        return -1;
+
+    struct stat badst;
+    int result = 0;
+    if (fstat(badfd, &badst) < 0 || !S_ISREG(badst.st_mode))
+        result = -1;
+    if (result == 0 &&
+        (write_all(badfd, tail + tail_offset, tail_len) < 0 ||
+         write_all(badfd, "\n", 1) < 0 || fsync(badfd) < 0))
+        result = -1;
+    if (close(badfd) < 0)
+        result = -1;
+    if (result == 0 && coinpulse_sync_parent(bad_path) < 0)
+        result = -1;
+    if (result < 0)
+        return -1;
+
+    off_t truncate_at = start + (off_t)tail_offset;
+    if (ftruncate(event_fd, truncate_at) < 0 || fsync(event_fd) < 0)
+        return -1;
+
+    return 0;
+}
+
+/*
  * Mencatat satu event.
  * Lock yang sama wajib digunakan backend.
  */
@@ -491,10 +605,16 @@ static int catat_event(const Config *c,
     }
 
     int fd = open(c->event_file,
-                  O_WRONLY | O_CREAT | O_APPEND, 0600);
+                  O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
 
     if (fd < 0) {
         perror("Gagal membuka event log");
+        goto gagal;
+    }
+
+    if (recover_event_tail(fd, BAD_FILE) < 0) {
+        perror("Gagal memulihkan ekor event log");
+        close(fd);
         goto gagal;
     }
 
