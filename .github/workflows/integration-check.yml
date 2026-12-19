@@ -30,6 +30,7 @@ jobs:
           set -eu
           sh -n theme_wifi_koin.sh
           sh -n package/install.sh
+          sh -n package/provision-data.sh
           for script in init.d/statusd init.d/sse-paymentd init.d/paymentd; do
             sh -n "$script"
             test -x "$script"
@@ -160,6 +161,7 @@ jobs:
           done
           install -m 0644 sse-server-paymentd.lua "$PKG/root/sse-server-paymentd.lua"
           install -m 0644 package/install.sh "$PKG/install.sh"
+          install -m 0755 package/provision-data.sh "$PKG/provision-data.sh"
           cp dist/BUILD-INFO.txt "$PKG/BUILD-INFO.txt"
           cat > "$PKG/README.txt" <<'EOF'
           Hotspot Koin Mini - OpenWrt 23.05.3 ramips/mt7620 mipsel_24kc
@@ -169,6 +171,7 @@ jobs:
             etc/init.d/    statusd, sse-paymentd, paymentd
             root/          sse-server-paymentd.lua
             install.sh    installer dengan backup otomatis
+            provision-data.sh  provisioning awal manual (tidak otomatis)
 
           Instalasi:
             Ekstrak arsip, masuk ke direktori hotspot-koin-mini,
@@ -176,6 +179,7 @@ jobs:
 
           Installer hanya memasang file dan membuat backup di /root.
           Installer TIDAK mengaktifkan atau menjalankan layanan.
+          Provisioning data harus dijalankan manual setelah audit file lama.
           Pastikan IP/port pada init.d/sse-paymentd sesuai router sebelum aktivasi.
           Paket ini ditujukan untuk router baru dengan konfigurasi SSE 10.10.10.1:8080.
           Paket tidak menyertakan dependensi Lua/LuaSocket, konfigurasi uhttpd,
