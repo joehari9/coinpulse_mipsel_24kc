@@ -19,7 +19,7 @@ atomic_copy() {
     mode="$3"
     destination_dir="${destination%/*}"
     destination_name="${destination##*/}"
-    temporary="$destination_dir/.${destination_name}.new.$"
+    temporary="$destination_dir/.${destination_name}.new.${PPID}"
 
     if ! cp "$source_file" "$temporary"; then
         rm -f "$temporary"
