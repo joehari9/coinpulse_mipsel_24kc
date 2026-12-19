@@ -2421,7 +2421,8 @@ static void handle_commit(
     state.coin_deadline = 0;
     state.committed = 1;
 
-    if (save_state(&state) < 0) {
+    int save_result = save_state(&state);
+    if (save_result < 0 && save_result != -2) {
         snprintf(response, response_size,
                  "{\"success\":false,\"error\":\"state_save_failed\"}\n");
         unlock_payment_state(state_lockfd);
@@ -2430,18 +2431,36 @@ static void handle_commit(
         return;
     }
 
+    int state_sync_uncertain = (save_result == -2);
+
     int committed = state.committed;
     long long paid_amount = state.paid_amount;
     long long expires_at = state.expires_at;
     unlock_payment_state(state_lockfd);
 
-    /* committed sudah persisten; kegagalan STOP tidak membatalkan pembayaran. */
+    /*
+     * State rename has published COMMIT even when parent-directory fsync
+     * failed. Always stop TX_LOW in that case; never leave coin collection
+     * running after a committed state became visible.
+     */
     if (tx_low_control(TX_LOW_STOP) < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"tx_low_stop_failed\","
                  "\"committed\":%d,\"paid_amount\":%lld}\n",
                  committed, paid_amount);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (state_sync_uncertain) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_sync_uncertain\","
+                 "\"committed\":%d,\"paid_amount\":%lld,"
+                 "\"duration_minutes\":%lld,\"expires_at\":%lld}\n",
+                 committed, paid_amount, duration_minutes, expires_at);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
