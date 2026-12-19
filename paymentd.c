@@ -21,6 +21,9 @@
 #ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/payment-control.sock"
 #endif
+#ifndef DAEMON_LOCK_FILE
+#define DAEMON_LOCK_FILE "/var/run/paymentd.lock"
+#endif
 #define SOCKET_BUFFER 512
 
 #define BUFFER_SIZE 512
@@ -115,6 +118,28 @@ static int setup_socket(void);
 
 static volatile sig_atomic_t running = 1;
 static int coin_window_duration = 0;
+
+/*
+ * Keep a process-wide singleton lock for the entire paymentd lifetime.
+ * Acquire it before recovery or unlinking the control socket so a second
+ * daemon cannot replace the socket of a live first instance.
+ * Do not unlink the lock file: that could split flock ownership across inodes.
+ */
+static int acquire_daemon_lock(void)
+{
+    int fd = open(DAEMON_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    return fd;
+}
 
 /* Event ID terakhir yang deadline TX_LOW-nya sudah direkonsiliasi. */
 static unsigned long long tx_low_reconciled_event_id = 0;
@@ -2754,6 +2779,13 @@ static void handle_cancel(
 
 int main(void)
 {
+    int daemon_lockfd = acquire_daemon_lock();
+    if (daemon_lockfd < 0) {
+        fprintf(stderr,
+                "Paymentd: instance lain masih aktif atau daemon lock gagal; keluar.\n");
+        return 1;
+    }
+
     signal(SIGINT, handle_signal);
     signal(SIGTERM, handle_signal);
     signal(SIGPIPE, SIG_IGN);
@@ -2852,6 +2884,7 @@ int main(void)
     }
 
     printf("Paymentd berhenti.\n");
+    close(daemon_lockfd);
     return 0;
     
 }

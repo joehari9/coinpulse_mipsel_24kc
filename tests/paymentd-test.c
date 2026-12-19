@@ -24,6 +24,7 @@ static int paymentd_test_unlink(const char *path);
 static int paymentd_test_fsync(int fd);
 
 #define SOCKET_FILE "test-runtime/payment-control.sock"
+#define DAEMON_LOCK_FILE "test-runtime/paymentd.lock"
 #define BAD_FILE "test-runtime/coin-events.bad"
 #define EVENT_FILE "test-runtime/coin-events.log"
 #define PENDING_FILE "test-runtime/coin-events.pending"
@@ -153,6 +154,7 @@ static void reset_runtime(void)
     remove_if_present("test-runtime/state-temp-target");
     remove_if_present(LOCK_FILE);
     remove_if_present(STATE_LOCK_FILE);
+    remove_if_present(DAEMON_LOCK_FILE);
     remove_if_present(SEQ_FILE);
     write_text(SEQ_FILE, "0\n");
     test_worker_ready = 1;
@@ -826,6 +828,9 @@ static void test_startup_recovery_flushes_coin_event_before_deadline(void)
 
 int main(void)
 {
+    reset_runtime();
+    test_daemon_single_instance_lock();
+
     reset_runtime();
     test_missing_state_fails_closed();
 
