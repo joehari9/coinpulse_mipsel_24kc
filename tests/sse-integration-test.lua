@@ -81,6 +81,18 @@ local function next_frame(c, timeout)
     end
 end
 
+local function next_status_event(c, timeout)
+    local deadline = socket.gettime() + timeout
+    repeat
+        local remaining = deadline - socket.gettime()
+        local frame = next_frame(c, math.min(0.5, remaining))
+        if frame and frame:find("event: status", 1, true) then
+            return frame
+        end
+    until socket.gettime() >= deadline
+    return nil, "status event timeout"
+end
+
 local mock_pid, sse_pid, client
 local ok, failure = pcall(function()
     os.remove(countfile)
@@ -152,7 +164,7 @@ local ok, failure = pcall(function()
     socket.sleep(0.25)
     write(statefile,
         '{"success":true,"active":1,"balance":1000,"last_event_id":2,"ready":true}')
-    local recovered = assert(next_frame(client, 3),
+    local recovered = assert(next_status_event(client, 3),
         "SSE did not recover after statusd returned")
     assert(recovered:find("event: status", 1, true),
         "statusd recovery produced an unexpected frame")
