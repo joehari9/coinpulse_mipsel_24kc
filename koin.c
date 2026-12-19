@@ -567,17 +567,37 @@ static void simpan_json(const Config *c)
         return;
     }
 
-    FILE *f = fopen(temp, "w");
+    /*
+     * JSON ini hanya cache status, tetapi file sementara tetap tidak boleh
+     * mengikuti symlink atau menimpa file sisa dari proses sebelumnya.
+     */
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+
+    if (fd < 0) {
+        perror("Gagal membuat JSON sementara");
+        return;
+    }
+
+    FILE *f = fdopen(fd, "w");
 
     if (!f) {
-        perror("Gagal membuat JSON");
+        perror("Gagal membuka stream JSON");
+        close(fd);
+        unlink(temp);
         return;
     }
 
     tulis_json(f);
 
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) {
+        perror("Gagal menyimpan JSON");
+        fclose(f);
+        unlink(temp);
+        return;
+    }
+
     if (fclose(f) != 0) {
-        perror("Gagal menulis JSON");
+        perror("Gagal menutup JSON");
         unlink(temp);
         return;
     }
