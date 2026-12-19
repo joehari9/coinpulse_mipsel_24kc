@@ -39,11 +39,33 @@ for legacy in \
 done
 
 if [ -e "$MARKER" ]; then
+    [ -f "$MARKER" ] && [ ! -L "$MARKER" ] ||
+        fail "marker provisioning bukan file reguler yang aman."
     for required in "$STATE_FILE" "$SEQ_FILE" "$EVENT_FILE" "$EVENT_LOCK" "$STATE_LOCK"; do
-        [ -f "$required" ] ||
-            fail "marker provisioning ada tetapi file wajib hilang: $required"
+        [ -f "$required" ] && [ ! -L "$required" ] ||
+            fail "marker provisioning ada tetapi file wajib hilang/tidak reguler: $required"
     done
-    echo "CoinPulse data sudah diprovisikan; tidak ada perubahan."
+
+    # Verifikasi state masih merupakan JSON yang dapat diparse dan memiliki
+    # seluruh field skema. Nilai transaksi tetap menjadi wewenang paymentd.
+    command -v jsonfilter >/dev/null 2>&1 ||
+        fail "jsonfilter tidak tersedia; tidak bisa memvalidasi state lama."
+    for field in active balance last_event_id started_at expires_at coin_deadline owner_ip owner_mac committed paid_amount committed_at; do
+        jsonfilter -i "$STATE_FILE" -e "@.$field" >/dev/null 2>&1 ||
+            fail "state tidak valid atau field $field hilang; perlu audit manual."
+    done
+
+    sequence_value=$(cat "$SEQ_FILE") ||
+        fail "sequence tidak dapat dibaca."
+    case "$sequence_value" in
+        ''|*[!0-9]*)
+            fail "sequence kosong atau berisi karakter non-digit; perlu audit manual."
+            ;;
+    esac
+    [ "$(wc -l < "$SEQ_FILE")" -eq 1 ] ||
+        fail "sequence harus tepat satu baris; perlu audit manual."
+
+    echo "CoinPulse data sudah diprovisikan dan pemeriksaan dasar lulus; tidak ada perubahan."
     exit 0
 fi
 
