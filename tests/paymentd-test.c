@@ -107,8 +107,6 @@ static int paymentd_test_unlink(const char *path)
     if (test_fail_pending_unlink &&
         strcmp(path, PENDING_FILE) == 0) {
         test_fail_pending_unlink = 0;
-    test_fail_directory_fsync = 0;
-    test_fail_file_fsync = 0;
         errno = EACCES;
         return -1;
     }
@@ -160,6 +158,8 @@ static void reset_runtime(void)
     test_worker_ready = 1;
     test_fail_rename = 0;
     test_fail_pending_unlink = 0;
+    test_fail_directory_fsync = 0;
+    test_fail_file_fsync = 0;
     test_start_for_calls = 0;
     test_last_start_for_seconds = 0;
     tx_low_reconciled_event_id = 0;
