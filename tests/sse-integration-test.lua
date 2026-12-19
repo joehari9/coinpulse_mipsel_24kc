@@ -84,6 +84,7 @@ end
 local mock_pid, sse_pid, client
 local ok, failure = pcall(function()
     os.remove(countfile)
+    os.remove(sockfile)
     write(statefile,
         '{"success":true,"active":0,"balance":0,"last_event_id":0,"ready":true}')
     local lua = os.getenv("LUA") or "lua5.1"
@@ -93,13 +94,7 @@ local ok, failure = pcall(function()
         " " .. lua .. " tests/mock-statusd.lua"
     mock_pid = spawn(mock_command)
     wait_for(function()
-        local c = assert(socket.tcp())
-        c:settimeout(0.1)
-        local connected = c:connect("127.0.0.1", 1)
-        c:close()
-        local f = io.open(sockfile, "r")
-        if f then f:close(); return true end
-        return false
+        return os.execute("test -S " .. sockfile .. " >/dev/null 2>&1") == 0
     end, 2, "mock statusd socket did not appear")
 
     local server_command = "SSE_HOST=127.0.0.1 SSE_PORT=" .. port ..
