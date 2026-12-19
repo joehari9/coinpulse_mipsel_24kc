@@ -59,7 +59,7 @@ make_existing() {
 
 snapshot() {
     data_dir=$1
-    (cd "$data_dir" && sha256sum .provisioned payment-session.json coin-event-seq coin-events.log coin-events.pending coin-events.bad coin-events.lock payment-state.lock)
+    sudo sh -c 'cd "$1" && sha256sum .provisioned payment-session.json coin-event-seq coin-events.log coin-events.pending coin-events.bad coin-events.lock payment-state.lock' sh "$data_dir"
 }
 
 # Missing guard on a validated, already-provisioned installation is added
@@ -68,8 +68,8 @@ D="$TMP/missing-guard/data"
 make_existing "$D"
 BEFORE=$(snapshot "$D")
 run_ok "$D"
-[ "$(cat "$D/payment-state.guard")" = 'OPEN____' ]
-[ "$(stat -c '%a' "$D/payment-state.guard")" = 600 ]
+[ "$(sudo cat "$D/payment-state.guard")" = 'OPEN____' ]
+[ "$(sudo stat -c '%a' "$D/payment-state.guard")" = 600 ]
 [ "$BEFORE" = "$(snapshot "$D")" ]
 pass "upgrade creates a private OPEN guard and preserves all existing transaction files"
 
@@ -79,10 +79,10 @@ for marker in OPEN____ BLOCKED_; do
     make_existing "$D"
     printf '%s' "$marker" > "$D/payment-state.guard"
     chmod 0600 "$D/payment-state.guard"
-    GUARD_BEFORE=$(sha256sum "$D/payment-state.guard")
+    GUARD_BEFORE=$(sudo sha256sum "$D/payment-state.guard")
     BEFORE=$(snapshot "$D")
     run_ok "$D"
-    [ "$GUARD_BEFORE" = "$(sha256sum "$D/payment-state.guard")" ]
+    [ "$GUARD_BEFORE" = "$(sudo sha256sum "$D/payment-state.guard")" ]
     [ "$BEFORE" = "$(snapshot "$D")" ]
 done
 pass "existing OPEN and BLOCKED guards are preserved without rewriting transaction data"
@@ -106,7 +106,7 @@ BEFORE=$(snapshot "$D")
 run_fail "$D"
 [ "$BEFORE" = "$(snapshot "$D")" ]
 [ -L "$D/payment-state.guard" ]
-[ "$(cat "$TMP/outside-guard")" = 'OPEN____' ]
+[ "$(sudo cat "$TMP/outside-guard")" = 'OPEN____' ]
 pass "symlink guard is rejected without following or replacing its target"
 
 # A pre-existing guard without the provisioning marker is ambiguous and must
@@ -125,7 +125,7 @@ D="$TMP/fresh/data"
 run_ok "$D"
 [ -f "$D/.provisioned" ]
 [ "$(cat "$D/payment-state.guard")" = 'OPEN____' ]
-[ "$(cat "$D/coin-event-seq")" = '0' ]
+[ "$(sudo cat "$D/coin-event-seq")" = '0' ]
 [ "$(stat -c '%a' "$D/payment-state.guard")" = 600 ]
 pass "fresh isolated provisioning creates the initial state and private OPEN guard"
 
