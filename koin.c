@@ -457,8 +457,7 @@ static int event_tail_is_complete(const char *tail, size_t len)
                "{\"id\":%llu,\"time\":%lld,\"nominal\":%lld,\"pulsa\":%d}%n",
                &id, &timestamp, &nominal, &pulses, &used) != 4 ||
         used < 0 || (size_t)used != len ||
-        id == 0 || timestamp <= 0 || nominal < 500 ||
-        nominal % 500 != 0 || pulses <= 0)
+        id == 0 || timestamp <= 0 || nominal <= 0 || pulses <= 0)
         return 0;
 
     n = snprintf(canonical, sizeof(canonical),
