@@ -152,6 +152,7 @@ static void reset_runtime(void)
     remove_if_present(PENDING_FILE);
     remove_if_present(STATE_FILE);
     remove_if_present("test-runtime/payment-session.json.tmp");
+    remove_if_present("test-runtime/state-temp-target");
     remove_if_present(LOCK_FILE);
     remove_if_present(STATE_LOCK_FILE);
     remove_if_present(SEQ_FILE);
@@ -328,6 +329,27 @@ static void test_file_fsync_failure(void)
     PaymentState loaded;
     CHECK(load_state(&loaded) == 0 && loaded.balance == 0,
           "old state remains intact when temporary state file fsync fails");
+}
+
+static void test_state_temp_symlink_is_not_followed(void)
+{
+    PaymentState state = active_fixture();
+    write_text("test-runtime/state-temp-target", "KEEP\n");
+    CHECK(symlink("state-temp-target",
+                  "test-runtime/payment-session.json.tmp") == 0,
+          "prepare symlink at the predictable state temporary path");
+
+    CHECK(save_state(&state) < 0,
+          "state writer refuses a pre-existing temporary symlink");
+
+    FILE *fp = fopen("test-runtime/state-temp-target", "r");
+    char value[32] = {0};
+    int read_ok = fp && fgets(value, sizeof(value), fp) != NULL;
+    if (fp) fclose(fp);
+    CHECK(read_ok && strcmp(value, "KEEP\n") == 0,
+          "state writer does not truncate the symlink target");
+    CHECK(exists("test-runtime/payment-session.json.tmp"),
+          "unexpected temporary path is preserved for manual inspection");
 }
 
 static void test_state_save_failure(void)
@@ -691,6 +713,9 @@ int main(void)
     test_directory_fsync_failure_replay();
     reset_runtime();
     test_file_fsync_failure();
+    reset_runtime();
+    test_state_temp_symlink_is_not_followed();
+
     reset_runtime();
     test_state_save_failure();
     test_out_of_order_events_are_held();
