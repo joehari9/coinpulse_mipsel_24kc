@@ -13,6 +13,8 @@
 #include <limits.h>
 #include <sys/file.h>
 
+#include "coinpulse_paths.h"
+
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
 #define MAX_LINE 256
@@ -94,13 +96,13 @@ static void config_default(Config *c)
              "/tmp/koin.json");
 
     snprintf(c->event_file, sizeof(c->event_file),
-             "/tmp/coin-events.log");
+             EVENT_FILE);
 
     snprintf(c->seq_file, sizeof(c->seq_file),
-             "/tmp/coin-event-seq");
+             SEQ_FILE);
 
     snprintf(c->lock_file, sizeof(c->lock_file),
-             "/tmp/coin-events.lock");
+             LOCK_FILE);
 
     c->baudrate = 1200;
     c->jeda_ms = 400;
@@ -237,6 +239,20 @@ static int load_config(Config *c)
         !c->event_file[0] || !c->seq_file[0] ||
         !c->lock_file[0]) {
         fprintf(stderr, "Konfigurasi path kosong\n");
+        return -1;
+    }
+
+    /*
+     * Semua produsen event harus memakai lokasi yang sama dengan paymentd.
+     * Path alternatif berisiko membuat event masuk ke antrean yang tidak
+     * pernah dibaca backend.
+     */
+    if (strcmp(c->event_file, EVENT_FILE) != 0 ||
+        strcmp(c->seq_file, SEQ_FILE) != 0 ||
+        strcmp(c->lock_file, LOCK_FILE) != 0) {
+        fprintf(stderr,
+                "EVENT_FILE, SEQ_FILE, dan LOCK_FILE harus memakai "
+                "path bersama CoinPulse.\n");
         return -1;
     }
 
