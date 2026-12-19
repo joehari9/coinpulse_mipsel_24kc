@@ -4,6 +4,8 @@ io.stdout:setvbuf("no")
 
 local HOST = "10.10.10.1"
 local PORT = 8080
+local MAX_CLIENTS = 32
+local HEADER_TIMEOUT = 10
 local STATUSD_SOCKET = "/tmp/paymentd.sock"
 
 local clients = {}
@@ -43,7 +45,7 @@ local function read_statusd()
         return nil, err
     end
 
-    c:settimeout(1)
+    c:settimeout(0.5)
 
     local ok, ce = c:connect(STATUSD_SOCKET)
     if not ok then
@@ -203,6 +205,7 @@ print("SSE PAYMENTD LISTEN:", HOST, PORT)
 local last_heartbeat = socket.gettime()
 local next_poll = socket.gettime()
 local polling_active = false
+local statusd_available = nil
 
 while true do
     local readable = {server}
@@ -223,15 +226,25 @@ while true do
             local client = server:accept()
 
             if client then
-                client:settimeout(0)
+                local count_clients = 0
+                for _ in pairs(clients) do
+                    count_clients = count_clients + 1
+                end
 
-                clients[client] = {
-                    sock = client,
-                    input = "",
-                    out = "",
-                    sent = 1,
-                    stage = "headers"
-                }
+                if count_clients >= MAX_CLIENTS then
+                    client:close()
+                else
+                    client:settimeout(0)
+
+                    clients[client] = {
+                        sock = client,
+                        input = "",
+                        out = "",
+                        sent = 1,
+                        stage = "headers",
+                        accepted_at = socket.gettime()
+                    }
+                end
             end
         else
             local c = clients[sock]
@@ -245,6 +258,15 @@ while true do
     end
 
     local now = socket.gettime()
+
+    -- Slow/incomplete HTTP headers must not occupy a client slot forever.
+    for _, c in pairs(clients) do
+        if c.stage == "headers"
+            and now - c.accepted_at >= HEADER_TIMEOUT then
+            remove_client(c, "header timeout")
+        end
+    end
+
     local count = 0
 
     for _, c in pairs(clients) do
@@ -265,6 +287,11 @@ while true do
             local data, err = read_statusd()
 
             if data then
+                if statusd_available ~= true then
+                    print("STATUSD TERHUBUNG KEMBALI")
+                end
+                statusd_available = true
+
                 local sig = signature(data)
 
                 for _, c in pairs(clients) do
@@ -274,6 +301,11 @@ while true do
                         send_status(c)
                     end
                 end
+            else
+                if statusd_available ~= false then
+                    print("STATUSD BELUM TERSEDIA:", tostring(err))
+                end
+                statusd_available = false
             end
         end
 
