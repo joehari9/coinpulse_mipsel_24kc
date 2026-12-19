@@ -46,6 +46,26 @@ static int server_fd = -1;
 static int socket_created = 0;
 static int daemon_lock_fd = -1;
 
+/*
+ * Readiness is separate from persisted-state availability. paymentd holds
+ * this exclusive flock only after startup recovery and control-socket setup.
+ */
+static int paymentd_is_ready(void)
+{
+    int fd = open(PAYMENTD_READY_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    int ready = 0;
+    if (fd < 0)
+        return 0;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        if (errno == EWOULDBLOCK || errno == EAGAIN)
+            ready = 1;
+    } else {
+        (void)flock(fd, LOCK_UN);
+    }
+    close(fd);
+    return ready;
+}
+
 static int acquire_daemon_lock(void)
 {
     int fd = open(DAEMON_LOCK_FILE, O_RDWR | O_CREAT, 0600);
@@ -378,10 +398,11 @@ static void serve_client(int fd)
         "\"expires_at\":%lld,\"coin_deadline\":%lld,"
         "\"owner_ip\":\"%s\",\"owner_mac\":\"%s\","
         "\"committed\":%d,\"paid_amount\":%lld,"
-        "\"committed_at\":%lld}\n",
+        "\"committed_at\":%lld,\"ready\":%s}\n",
         s.active, s.balance, s.last_event_id, s.started_at,
         s.expires_at, s.coin_deadline, s.owner_ip, s.owner_mac,
-        s.committed, s.paid_amount, s.committed_at);
+        s.committed, s.paid_amount, s.committed_at,
+        paymentd_is_ready() ? "true" : "false");
 
     (void)write_all(fd, response, strlen(response));
 }
