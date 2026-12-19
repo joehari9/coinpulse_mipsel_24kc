@@ -594,15 +594,14 @@ static int state_guard_reconcile_locked(int fd)
         temp_status = state_temp_status(temp, sizeof(temp));
         if (temp_status == 0)
             return 0;
-        if (temp_status < 0)
-            return -1;
 
         /*
-         * An OPEN guard plus a leftover regular temp is stale (the guard
-         * lock excludes a concurrent state writer). Close activation before
-         * reconciling the state directory and removing the stale temp.
+         * Any unexpected temp object or stale regular temp means state
+         * persistence cannot safely proceed. Close activation first.
          */
         if (state_guard_write_locked(fd, "BLOCKED_") < 0)
+            return -1;
+        if (temp_status < 0)
             return -1;
     } else if (memcmp(value, "BLOCKED_", 8) != 0) {
         return -1;
@@ -630,15 +629,20 @@ static int state_guard_reconcile(void)
     int fd = open(STATE_GUARD_FILE, O_RDWR | O_NOFOLLOW);
     int result;
 
-    if (fd < 0)
+    if (fd < 0) {
+        tx_low_stop_checked("payment state guard tidak tersedia");
         return -1;
+    }
     if (flock(fd, LOCK_EX) < 0) {
         close(fd);
+        tx_low_stop_checked("payment state guard gagal dikunci");
         return -1;
     }
     result = state_guard_reconcile_locked(fd);
     flock(fd, LOCK_UN);
     close(fd);
+    if (result < 0)
+        tx_low_stop_checked("payment state guard gagal direkonsiliasi");
     return result;
 }
 
@@ -647,15 +651,19 @@ static int save_state(const PaymentState *s)
     int fd = open(STATE_GUARD_FILE, O_RDWR | O_NOFOLLOW);
     int result;
 
-    if (fd < 0)
+    if (fd < 0) {
+        tx_low_stop_checked("payment state guard tidak tersedia saat menyimpan state");
         return -1;
+    }
     if (flock(fd, LOCK_EX) < 0) {
         close(fd);
+        tx_low_stop_checked("payment state guard gagal dikunci saat menyimpan state");
         return -1;
     }
 
     if (state_guard_reconcile_locked(fd) < 0) {
         result = -1;
+        tx_low_stop_checked("payment state temp tidak aman untuk dipulihkan");
         goto out;
     }
 
