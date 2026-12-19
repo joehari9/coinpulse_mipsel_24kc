@@ -3,7 +3,8 @@
 # This script never migrates, overwrites, or deletes existing transaction files.
 set -eu
 
-DATA_DIR="/etc/coinpulse/data"
+DATA_DIR="${COINPULSE_DATA_DIR:-/etc/coinpulse/data}"
+DATA_PARENT="${DATA_DIR%/*}"
 MARKER="$DATA_DIR/.provisioned"
 STATE_FILE="$DATA_DIR/payment-session.json"
 SEQ_FILE="$DATA_DIR/coin-event-seq"
