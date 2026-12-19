@@ -4,6 +4,11 @@
 
 PORT=/dev/ttyUSB0
 BAUDRATE=1200
+
+# Kendali TXD
+TX_LOW_DURATION=60
+
+# Jeda antar pulsa (ms)
 JEDA_MS=400
 
 PULSA_1=500
