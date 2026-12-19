@@ -24,6 +24,9 @@
 #define RESTART_REQUEST_FILE "/var/run/tx_low.restart_request"
 #define RESTART_ACK_FILE "/var/run/tx_low.restart_ack"
 #define RESTART_LOCK_FILE "/var/run/tx_low.restart_lock"
+#ifndef LIFECYCLE_LOCK_FILE
+#define LIFECYCLE_LOCK_FILE "/var/run/tx_low.lifecycle.lock"
+#endif
 #define RESTART_REQUEST_TMP_FILE "/var/run/tx_low.restart_request.tmp"
 #define RESTART_ACK_TMP_FILE "/var/run/tx_low.restart_ack.tmp"
 #define MAX_DURATION 86400
@@ -141,6 +144,34 @@ static int read_config(char *device, size_t device_size,
     fclose(fp);
 
     return (found_port && found_duration) ? 0 : -1;
+}
+
+/*
+ * One lock serializes external START, STOP and RESTART operations.
+ * The worker releases it immediately after READY is published; keeping
+ * it for the worker lifetime would prevent --stop from acquiring it.
+ */
+static int acquire_lifecycle_lock(void)
+{
+    int fd = open(LIFECYCLE_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+
+    while (flock(fd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static void release_lifecycle_lock(int fd)
+{
+    if (fd < 0)
+        return;
+    (void)flock(fd, LOCK_UN);
+    close(fd);
 }
 
 static int set_tx_break(int fd)
@@ -462,15 +493,10 @@ static int restart_tx_low(void)
     unsigned long ack_seq;
     unsigned long seq = 1;
 
-    lockfd = open(RESTART_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    lockfd = acquire_lifecycle_lock();
     if (lockfd < 0) {
-        perror("Gagal membuka lock restart TX_LOW");
+        perror("Gagal memperoleh lifecycle lock TX_LOW untuk RESTART");
         return 1;
-    }
-
-    if (flock(lockfd, LOCK_EX) < 0) {
-        perror("Gagal mengunci restart TX_LOW");
-        goto out;
     }
 
     pid = read_pid();
@@ -529,8 +555,7 @@ static int restart_tx_low(void)
             seq);
 
 out:
-    flock(lockfd, LOCK_UN);
-    close(lockfd);
+    release_lifecycle_lock(lockfd);
     return result;
 }
 
@@ -538,6 +563,13 @@ static int stop_tx_low(void)
 {
     int pid;
     int i;
+    int result = 1;
+    int lockfd = acquire_lifecycle_lock();
+
+    if (lockfd < 0) {
+        perror("Gagal memperoleh lifecycle lock TX_LOW untuk STOP");
+        return 1;
+    }
 
     pid = read_pid();
 
@@ -547,32 +579,33 @@ static int stop_tx_low(void)
                 fprintf(stderr,
                         "READY file tertinggal. Periksa %s secara manual.\n",
                         READY_FILE);
-                return 1;
+                goto out;
             }
             if (errno != ENOENT) {
                 perror("Gagal memeriksa READY file");
-                return 1;
+                goto out;
             }
 
             printf("Proses TX_LOW tidak sedang berjalan.\n");
-            return 0;
+            result = 0;
+            goto out;
         }
 
         fprintf(stderr, "PID file TX_LOW tidak valid. Periksa %s\n",
                 PID_FILE);
-        return 1;
+        goto out;
     }
 
     if (!process_is_tx_low((pid_t)pid)) {
         fprintf(stderr,
                 "PID tidak cocok dengan proses tx_low. "
                 "Tidak mengirim sinyal.\n");
-        return 1;
+        goto out;
     }
 
     if (kill((pid_t)pid, SIGTERM) < 0) {
         perror("Gagal mengirim SIGTERM");
-        return 1;
+        goto out;
     }
 
     printf("Perintah penghentian TX_LOW dikirim.\n");
@@ -583,15 +616,16 @@ static int stop_tx_low(void)
         if (access(PID_FILE, F_OK) < 0) {
             if (errno != ENOENT) {
                 perror("Gagal memeriksa PID file");
-                return 1;
+                goto out;
             }
             if (access(READY_FILE, F_OK) < 0) {
                 if (errno == ENOENT) {
                     printf("Proses TX_LOW sudah berhenti.\n");
-                    return 0;
+                    result = 0;
+                    goto out;
                 }
                 perror("Gagal memeriksa READY file");
-                return 1;
+                goto out;
             }
         }
     }
@@ -599,7 +633,9 @@ static int stop_tx_low(void)
     fprintf(stderr,
             "TX_LOW belum mengonfirmasi penghentian dalam 5 detik.\n");
 
-    return 1;
+out:
+    release_lifecycle_lock(lockfd);
+    return result;
 }
 
 static int process_restart_request(int duration,
@@ -653,6 +689,7 @@ int main(int argc, char *argv[])
     unsigned long last_restart_seq = 0;
     int exit_status = 0;
     int pid_result;
+    int lifecycle_lockfd = -1;
     sigset_t block_set;
     sigset_t old_set;
 
@@ -717,26 +754,37 @@ int main(int argc, char *argv[])
         return 1;
     }
 
+    lifecycle_lockfd = acquire_lifecycle_lock();
+    if (lifecycle_lockfd < 0) {
+        perror("Gagal memperoleh lifecycle lock TX_LOW untuk START");
+        return 1;
+    }
+
     if (access(READY_FILE, F_OK) == 0) {
         fprintf(stderr,
                 "READY file sudah ada. Periksa %s sebelum START.\n",
                 READY_FILE);
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
 
     if (errno != ENOENT) {
         perror("Gagal memeriksa READY file");
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
 
     pid_result = create_pid_file();
 
-    if (pid_result == -2)
+    if (pid_result == -2) {
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
+    }
 
     if (pid_result < 0) {
         fprintf(stderr, "Gagal membuat PID file. Periksa %s\n",
                 PID_FILE);
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
 
@@ -745,6 +793,7 @@ int main(int argc, char *argv[])
     if (fd < 0) {
         perror("Gagal membuka port serial");
         remove_pid_file();
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
 
@@ -756,6 +805,7 @@ int main(int argc, char *argv[])
         perror("Gagal memblokir sinyal sementara");
         close(fd);
         remove_pid_file();
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
 
@@ -763,25 +813,49 @@ int main(int argc, char *argv[])
         sigprocmask(SIG_SETMASK, &old_set, NULL);
         close(fd);
         remove_pid_file();
+        release_lifecycle_lock(lifecycle_lockfd);
         return 0;
     }
 
     if (set_tx_break(fd) < 0) {
+        int clear_result;
+
         perror("Gagal mengaktifkan TX BREAK");
+        clear_result = clear_tx_break(fd);
+        if (clear_result < 0) {
+            perror("CRITICAL: gagal memastikan TX BREAK kembali normal");
+            fprintf(stderr,
+                    "PID file dipertahankan sebagai penanda kegagalan.\n");
+        }
         sigprocmask(SIG_SETMASK, &old_set, NULL);
         close(fd);
-        remove_pid_file();
+        if (clear_result == 0)
+            remove_pid_file();
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
 
     if (create_ready_file() < 0) {
+        int clear_result;
+
         perror("Gagal membuat TX_LOW readiness file");
-        clear_tx_break(fd);
+        clear_result = clear_tx_break(fd);
+        if (clear_result < 0) {
+            perror("CRITICAL: gagal mengembalikan TX ke kondisi normal");
+            fprintf(stderr,
+                    "PID file dipertahankan sebagai penanda kegagalan.\n");
+        }
         sigprocmask(SIG_SETMASK, &old_set, NULL);
         close(fd);
-        remove_pid_file();
+        if (clear_result == 0)
+            remove_pid_file();
+        release_lifecycle_lock(lifecycle_lockfd);
         return 1;
     }
+
+    /* READY is published; release the lifecycle lock before worker loop. */
+    release_lifecycle_lock(lifecycle_lockfd);
+    lifecycle_lockfd = -1;
 
     if (sigprocmask(SIG_SETMASK, &old_set, NULL) < 0) {
         perror("Gagal memulihkan signal mask");
@@ -817,22 +891,29 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (clear_tx_break(fd) < 0) {
-        perror("Gagal mengembalikan TX ke kondisi normal");
+    int clear_result = clear_tx_break(fd);
+
+    if (clear_result < 0) {
+        perror("CRITICAL: gagal mengembalikan TX ke kondisi normal");
+        fprintf(stderr,
+                "READY file dipertahankan sebagai penanda STOP gagal.\n");
         exit_status = 1;
     }
     else {
         printf("TXD kembali ke kondisi idle.\n");
         fflush(stdout);
+        remove_ready_file();
     }
-
-    remove_ready_file();
 
     if (close(fd) < 0) {
         perror("Gagal menutup port serial");
         exit_status = 1;
     }
 
+    /*
+     * Jika clear BREAK gagal, READY sengaja dipertahankan.
+     * stop_tx_low akan menolak menganggap kondisi ini aman.
+     */
     remove_pid_file();
 
     return exit_status;

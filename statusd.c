@@ -16,10 +16,13 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define STATE_FILE "/tmp/payment-session.json"
-#define STATE_LOCK_FILE "/tmp/payment-state.lock"
+#include "coinpulse_paths.h"
+
 #ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/paymentd.sock"
+#endif
+#ifndef DAEMON_LOCK_FILE
+#define DAEMON_LOCK_FILE "/var/run/statusd.lock"
 #endif
 #define BACKLOG 8
 #define CLIENT_READ_TIMEOUT_SEC 2
@@ -41,6 +44,41 @@ typedef struct {
 static volatile sig_atomic_t running = 1;
 static int server_fd = -1;
 static int socket_created = 0;
+static int daemon_lock_fd = -1;
+
+/*
+ * Readiness is separate from persisted-state availability. paymentd holds
+ * this exclusive flock only after startup recovery and control-socket setup.
+ */
+static int paymentd_is_ready(void)
+{
+    int fd = open(PAYMENTD_READY_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    int ready = 0;
+    if (fd < 0)
+        return 0;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        if (errno == EWOULDBLOCK || errno == EAGAIN)
+            ready = 1;
+    } else {
+        (void)flock(fd, LOCK_UN);
+    }
+    close(fd);
+    return ready;
+}
+
+static int acquire_daemon_lock(void)
+{
+    int fd = open(DAEMON_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    return fd;
+}
 
 static void handle_signal(int sig)
 {
@@ -185,7 +223,8 @@ static int validate_state(const PaymentState *s, int fields)
     long long units, duration;
 
     if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 || s->started_at < 0 ||
+        s->balance < 0 || s->balance % 500 != 0 ||
+        s->started_at < 0 ||
         s->expires_at < 0 || s->coin_deadline < 0 ||
         s->committed < 0 || s->committed > 2 ||
         s->paid_amount < 0 || s->committed_at < 0)
@@ -232,21 +271,35 @@ static int read_state(PaymentState *state)
     lockfd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
     if (lockfd < 0)
         return -1;
-    while (flock(lockfd, LOCK_SH) < 0) {
+    /*
+     * statusd serves clients synchronously. Never let a delayed writer
+     * hold the read-only status endpoint indefinitely: fail closed and
+     * let SSE retry on its next poll.
+     */
+    int attempt;
+    for (attempt = 0; attempt < 20; attempt++) {
+        if (flock(lockfd, LOCK_SH | LOCK_NB) == 0)
+            break;
         if (errno == EINTR)
             continue;
+        if (errno != EWOULDBLOCK && errno != EAGAIN) {
+            close(lockfd);
+            return -1;
+        }
+        usleep(10000);
+    }
+    if (attempt == 20) {
         close(lockfd);
+        errno = ETIMEDOUT;
         return -1;
     }
 
     fp = fopen(STATE_FILE, "r");
     if (!fp) {
-        if (errno == ENOENT) {
-            memset(state, 0, sizeof(*state));
-            strcpy(state->owner_ip, "-");
-            strcpy(state->owner_mac, "-");
-            result = 0;
-        }
+        /*
+         * State yang hilang bukan saldo nol. Hanya provisioning resmi
+         * yang boleh membuat state awal.
+         */
         goto done;
     }
 
@@ -298,6 +351,7 @@ static void serve_client(int fd)
     char ch = '\0';
     ssize_t n;
     PaymentState s;
+    int ready_before, ready_after;
     char response[512];
     struct timeval read_timeout;
 
@@ -332,6 +386,9 @@ static void serve_client(int fd)
         return;
     }
 
+    /* Bracket the snapshot read so startup/shutdown transitions fail closed. */
+    ready_before = paymentd_is_ready();
+
     if (read_state(&s) < 0) {
         static const char error[] =
             "{\"success\":false,\"error\":\"state_unavailable\"}\n";
@@ -339,32 +396,84 @@ static void serve_client(int fd)
         return;
     }
 
+    ready_after = paymentd_is_ready();
+
     snprintf(response, sizeof(response),
         "{\"success\":true,\"active\":%d,\"balance\":%lld,"
         "\"last_event_id\":%llu,\"started_at\":%lld,"
         "\"expires_at\":%lld,\"coin_deadline\":%lld,"
         "\"owner_ip\":\"%s\",\"owner_mac\":\"%s\","
         "\"committed\":%d,\"paid_amount\":%lld,"
-        "\"committed_at\":%lld}\n",
+        "\"committed_at\":%lld,\"ready\":%s}\n",
         s.active, s.balance, s.last_event_id, s.started_at,
         s.expires_at, s.coin_deadline, s.owner_ip, s.owner_mac,
-        s.committed, s.paid_amount, s.committed_at);
+        s.committed, s.paid_amount, s.committed_at,
+        (ready_before && ready_after) ? "true" : "false");
 
     (void)write_all(fd, response, strlen(response));
+}
+
+static int remove_stale_socket(void)
+{
+    struct sockaddr_un addr;
+    struct stat before, after;
+    int probe, saved_errno;
+
+    if (lstat(SOCKET_FILE, &before) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(before.st_mode)) {
+        errno = EEXIST;
+        return -1;
+    }
+
+    probe = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (probe < 0)
+        return -1;
+
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(SOCKET_FILE) >= sizeof(addr.sun_path)) {
+        close(probe);
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    strcpy(addr.sun_path, SOCKET_FILE);
+
+    if (connect(probe, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        close(probe);
+        errno = EADDRINUSE;
+        return -1;
+    }
+    saved_errno = errno;
+    close(probe);
+    if (saved_errno != ECONNREFUSED && saved_errno != ENOENT) {
+        errno = saved_errno;
+        return -1;
+    }
+
+    if (lstat(SOCKET_FILE, &after) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(after.st_mode) ||
+        before.st_dev != after.st_dev ||
+        before.st_ino != after.st_ino) {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (unlink(SOCKET_FILE) < 0)
+        return -1;
+
+    fprintf(stderr, "Socket sisa yang tidak aktif dibersihkan: %s\n",
+            SOCKET_FILE);
+    return 0;
 }
 
 static int setup_socket(void)
 {
     struct sockaddr_un addr;
-    struct stat st;
 
-    if (lstat(SOCKET_FILE, &st) == 0) {
-        fprintf(stderr, "Socket path sudah ada; tidak dihapus: %s\n",
+    if (remove_stale_socket() < 0) {
+        fprintf(stderr, "Socket aktif atau path tidak aman; tidak dihapus: %s\n",
                 SOCKET_FILE);
-        return -1;
-    }
-    if (errno != ENOENT) {
-        perror("lstat socket");
         return -1;
     }
 
@@ -416,8 +525,17 @@ int main(void)
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    if (setup_socket() < 0)
+    daemon_lock_fd = acquire_daemon_lock();
+    if (daemon_lock_fd < 0) {
+        perror("Statusd: gagal memperoleh daemon lock; instance lain mungkin aktif");
         return 1;
+    }
+
+    if (setup_socket() < 0) {
+        close(daemon_lock_fd);
+        daemon_lock_fd = -1;
+        return 1;
+    }
 
     while (running) {
         client_fd = accept(server_fd, NULL, NULL);
@@ -437,5 +555,7 @@ int main(void)
 
     if (socket_created)
         unlink(SOCKET_FILE);
+    if (daemon_lock_fd >= 0)
+        close(daemon_lock_fd);
     return 0;
 }

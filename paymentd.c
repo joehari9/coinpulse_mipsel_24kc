@@ -16,21 +16,33 @@
 #include <sys/types.h>
 #include <strings.h>
 
+#include "coinpulse_paths.h"
+
+#ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/payment-control.sock"
+#endif
+#ifndef DAEMON_LOCK_FILE
+#define DAEMON_LOCK_FILE "/var/run/paymentd.lock"
+#endif
 #define SOCKET_BUFFER 512
-#define BAD_FILE "/tmp/coin-events.bad"
-#define EVENT_FILE   "/tmp/coin-events.log"
-#define PENDING_FILE "/tmp/coin-events.pending"
-#define LOCK_FILE    "/tmp/coin-events.lock"
-#define STATE_FILE   "/tmp/payment-session.json"
-#define STATE_LOCK_FILE "/tmp/payment-state.lock"
 
 #define BUFFER_SIZE 512
+#ifndef CONFIG_FILE
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
+#endif
 #define MAX_DURATION 86400
-#define TX_LOW_START   "/root/tx_low >/dev/null 2>&1 &"
-#define TX_LOW_RESTART "/root/tx_low --restart >/dev/null 2>&1"
-#define TX_LOW_STOP    "/root/tx_low --stop >/dev/null 2>&1"
+#ifndef TX_LOW_BIN
+#define TX_LOW_BIN     "/usr/bin/tx_low"
+#endif
+#ifndef TX_LOW_START
+#define TX_LOW_START   TX_LOW_BIN " >/dev/null 2>&1 &"
+#endif
+#ifndef TX_LOW_RESTART
+#define TX_LOW_RESTART TX_LOW_BIN " --restart >/dev/null 2>&1"
+#endif
+#ifndef TX_LOW_STOP
+#define TX_LOW_STOP    TX_LOW_BIN " --stop >/dev/null 2>&1"
+#endif
 
 typedef struct {
     int active;
@@ -106,6 +118,49 @@ static int setup_socket(void);
 
 static volatile sig_atomic_t running = 1;
 static int coin_window_duration = 0;
+static int ready_lock_fd = -1;
+
+/* Acquired only after recovery and the control socket are both ready. */
+static int acquire_ready_lock(void)
+{
+    int fd = open(PAYMENTD_READY_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    return fd;
+}
+
+
+/*
+ * Keep a process-wide singleton lock for the entire paymentd lifetime.
+ * Acquire it before recovery or unlinking the control socket so a second
+ * daemon cannot replace the socket of a live first instance.
+ * Do not unlink the lock file: that could split flock ownership across inodes.
+ */
+static int acquire_daemon_lock(void)
+{
+    int fd = open(DAEMON_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    return fd;
+}
+
+/* Event ID terakhir yang deadline TX_LOW-nya sudah direkonsiliasi. */
+static unsigned long long tx_low_reconciled_event_id = 0;
+static int tx_low_reconciled_valid = 0;
 
 static int read_coin_window_duration(void)
 {
@@ -181,8 +236,62 @@ static void handle_signal(int sig)
     running = 0;
 }
 
+/*
+ * Do not use signal(): implementations may install SA_RESTART and leave
+ * the blocking accept() asleep after SIGTERM. Without SA_RESTART, accept()
+ * returns EINTR so main can reach the checked TX_LOW shutdown path.
+ */
+static int install_signal_handlers(void)
+{
+    struct sigaction sa;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handle_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+
+    if (sigaction(SIGINT, &sa, NULL) < 0 ||
+        sigaction(SIGTERM, &sa, NULL) < 0)
+        return -1;
+
+    return signal(SIGPIPE, SIG_IGN) == SIG_ERR ? -1 : 0;
+}
+
+static int state_guard_is_open(void)
+{
+    char value[8];
+    struct stat st;
+    int fd = open(STATE_GUARD_FILE, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return 0;
+    if (flock(fd, LOCK_SH) < 0) {
+        close(fd);
+        return 0;
+    }
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8 ||
+        pread(fd, value, sizeof(value), 0) != (ssize_t)sizeof(value)) {
+        flock(fd, LOCK_UN);
+        close(fd);
+        return 0;
+    }
+    flock(fd, LOCK_UN);
+    close(fd);
+    return memcmp(value, "OPEN____", 8) == 0;
+}
+
 static int tx_low_control(const char *command)
 {
+    int starts_worker =
+        strcmp(command, TX_LOW_START) == 0 ||
+        strcmp(command, TX_LOW_RESTART) == 0 ||
+        strstr(command, "--start-for") != NULL;
+
+    if (starts_worker && !state_guard_is_open()) {
+        fprintf(stderr, "TX_LOW: aktivasi ditolak; payment state guard tidak OPEN.\n");
+        errno = EROFS;
+        return -1;
+    }
+
     int result = system(command);
 
     if (result == -1) {
@@ -199,12 +308,28 @@ static int tx_low_control(const char *command)
 
     return 0;
 }
+/*
+ * STOP yang gagal tidak boleh dianggap sebagai penghentian aman.
+ * Catat konteksnya agar kegagalan worker TX_LOW mudah ditelusuri.
+ */
+static int tx_low_stop_checked(const char *context)
+{
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        fprintf(stderr,
+                "CRITICAL: TX_LOW STOP gagal pada %s; "
+                "periksa kondisi TXD dan worker secara manual.\n",
+                context);
+        return -1;
+    }
+    return 0;
+}
+
 static int tx_low_wait_ready(void)
 {
     int attempt;
 
     for (attempt = 0; attempt < 20; attempt++) {
-        int result = system("/root/tx_low --status >/dev/null 2>&1");
+        int result = system(TX_LOW_BIN " --status >/dev/null 2>&1");
 
         if (result == 0)
             return 0;
@@ -214,6 +339,34 @@ static int tx_low_wait_ready(void)
 
     fprintf(stderr, "TX_LOW: READY tidak tercapai dalam 2 detik.\n");
     return -1;
+}
+
+/* Pulihkan TX_LOW hanya selama sisa coin window yang tersimpan. */
+static int tx_low_start_for_deadline(long long deadline)
+{
+    long long now = (long long)time(NULL);
+    long long remaining;
+    char command[128];
+    int len;
+
+    if (now <= 0)
+        return -1;
+    if (deadline <= now)
+        return 0;
+
+    remaining = deadline - now;
+    if (remaining > MAX_DURATION)
+        return -1;
+
+    len = snprintf(command, sizeof(command),
+                   TX_LOW_BIN " --start-for %lld >/dev/null 2>&1 &",
+                   remaining);
+    if (len < 0 || (size_t)len >= sizeof(command))
+        return -1;
+    if (tx_low_control(command) < 0)
+        return -1;
+
+    return tx_low_wait_ready();
 }
 
 static int tx_low_restart_or_recover(void)
@@ -244,7 +397,7 @@ static int tx_low_restart_or_recover(void)
     if (tx_low_wait_ready() < 0) {
         fprintf(stderr,
                 "TX_LOW: READY gagal setelah pemulihan.\n");
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("pemulihan setelah READY gagal");
         return -1;
     }
 
@@ -273,7 +426,7 @@ static int write_all(int fd, const char *data, size_t len)
     return 0;
 }
 
-static int save_state(const PaymentState *s)
+static int save_state_file(const PaymentState *s)
 {
     char temp[160];
     char data[384];
@@ -300,7 +453,7 @@ static int save_state(const PaymentState *s)
     }
 
     if ((s->active != 0 && s->active != 1) ||
-        s->balance < 0 ||
+        s->balance < 0 || s->balance % 500 != 0 ||
         s->started_at < 0 ||
         s->expires_at < 0 ||
         s->coin_deadline < 0 ||
@@ -337,7 +490,8 @@ static int save_state(const PaymentState *s)
     if (len < 0 || (size_t)len >= sizeof(data))
         return -1;
 
-    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    /* Refuse stale files and symlinks; never truncate an unexpected path. */
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
     if (fd < 0)
         return -1;
@@ -360,7 +514,183 @@ static int save_state(const PaymentState *s)
         return -1;
     }
 
+    if (coinpulse_sync_parent(STATE_FILE) < 0)
+        return -2; /* Rename succeeded; directory durability is uncertain. */
+
     return 0;
+}
+
+
+/* Persistent fail-closed guard around every payment-state replacement. */
+static int state_guard_write_locked(int fd, const char *value)
+{
+    struct stat st;
+    size_t offset = 0;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8)
+        return -1;
+
+    while (offset < 8) {
+        ssize_t n = pwrite(fd, value + offset, 8 - offset, (off_t)offset);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        if (n == 0)
+            return -1;
+        offset += (size_t)n;
+    }
+    return fsync(fd);
+}
+
+/*
+ * A crash after creating STATE_FILE.tmp but before rename leaves a stale
+ * regular file. Do not follow symlinks or remove unexpected object types.
+ * Return 0 when absent, 1 when it is a regular file, and -1 otherwise.
+ */
+static int state_temp_status(char *temp, size_t temp_size)
+{
+    struct stat st;
+
+    if (snprintf(temp, temp_size, "%s.tmp", STATE_FILE) >=
+        (int)temp_size) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+
+    if (lstat(temp, &st) < 0)
+        return errno == ENOENT ? 0 : -1;
+
+    if (!S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    return 1;
+}
+
+static int state_temp_remove_durably(const char *temp)
+{
+    if (unlink(temp) < 0)
+        return -1;
+
+    /* Do not reopen the guard until the stale name is durably removed. */
+    return coinpulse_sync_parent(temp);
+}
+
+static int state_guard_reconcile_locked(int fd)
+{
+    char value[8];
+    char temp[512];
+    struct stat st;
+    int temp_status;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_size != 8 ||
+        pread(fd, value, sizeof(value), 0) != (ssize_t)sizeof(value))
+        return -1;
+
+    if (memcmp(value, "OPEN____", 8) == 0) {
+        temp_status = state_temp_status(temp, sizeof(temp));
+        if (temp_status == 0)
+            return 0;
+
+        /*
+         * Any unexpected temp object or stale regular temp means state
+         * persistence cannot safely proceed. Close activation first.
+         */
+        if (state_guard_write_locked(fd, "BLOCKED_") < 0)
+            return -1;
+        if (temp_status < 0)
+            return -1;
+    } else if (memcmp(value, "BLOCKED_", 8) != 0) {
+        return -1;
+    }
+
+    /*
+     * BLOCKED may mean a crash before or after rename; first make the
+     * current state-file namespace durable, then reconcile any pre-rename
+     * temporary file left by the interrupted writer.
+     */
+    if (coinpulse_sync_parent(STATE_FILE) < 0)
+        return -1;
+
+    temp_status = state_temp_status(temp, sizeof(temp));
+    if (temp_status < 0)
+        return -1;
+    if (temp_status > 0 && state_temp_remove_durably(temp) < 0)
+        return -1;
+
+    return state_guard_write_locked(fd, "OPEN____");
+}
+
+static int state_guard_reconcile(void)
+{
+    int fd = open(STATE_GUARD_FILE, O_RDWR | O_NOFOLLOW);
+    int result;
+
+    if (fd < 0) {
+        tx_low_stop_checked("payment state guard tidak tersedia");
+        return -1;
+    }
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        tx_low_stop_checked("payment state guard gagal dikunci");
+        return -1;
+    }
+    result = state_guard_reconcile_locked(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
+    if (result < 0)
+        tx_low_stop_checked("payment state guard gagal direkonsiliasi");
+    return result;
+}
+
+static int save_state(const PaymentState *s)
+{
+    int fd = open(STATE_GUARD_FILE, O_RDWR | O_NOFOLLOW);
+    int result;
+
+    if (fd < 0) {
+        tx_low_stop_checked("payment state guard tidak tersedia saat menyimpan state");
+        return -1;
+    }
+    if (flock(fd, LOCK_EX) < 0) {
+        close(fd);
+        tx_low_stop_checked("payment state guard gagal dikunci saat menyimpan state");
+        return -1;
+    }
+
+    if (state_guard_reconcile_locked(fd) < 0) {
+        result = -1;
+        tx_low_stop_checked("payment state temp tidak aman untuk dipulihkan");
+        goto out;
+    }
+
+    /* The guard must be durable before save_state_file can rename state. */
+    if (state_guard_write_locked(fd, "BLOCKED_") < 0) {
+        result = -1;
+        tx_low_stop_checked("payment state guard gagal dikunci");
+        goto out;
+    }
+
+    result = save_state_file(s);
+    if (result == -2) {
+        tx_low_stop_checked("payment state sync tidak pasti");
+        goto out;
+    }
+
+    /* -1 is guaranteed pre-rename, so the previous state is still intact. */
+    if (state_guard_write_locked(fd, "OPEN____") < 0) {
+        result = -2;
+        tx_low_stop_checked("payment state guard gagal dibuka kembali");
+        goto out;
+    }
+
+out:
+    flock(fd, LOCK_UN);
+    close(fd);
+    return result;
 }
 
 
@@ -544,16 +874,12 @@ static int load_state(PaymentState *s)
 {
 FILE *fp = fopen(STATE_FILE, "r");
 
-if (!fp) {  
-    if (errno != ENOENT)  
-        return -1;  
-
-    memset(s, 0, sizeof(*s));  
-    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");  
-    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");  
-
-    return save_state(s);  
-}  
+if (!fp) {
+    if (errno == ENOENT)
+        fprintf(stderr,
+                "Payment state tidak ditemukan; provisioning eksplisit diperlukan.\n");
+    return -1;
+}
 
 char line[512];  
 
@@ -606,7 +932,7 @@ if (parse_state_line(line, s, 11) == 0) {
 
 /* Validasi nilai state. */  
 if ((s->active != 0 && s->active != 1) ||  
-    s->balance < 0 ||  
+    s->balance < 0 || s->balance % 500 != 0 ||  
     s->started_at < 0 ||  
     s->expires_at < 0 ||  
     s->coin_deadline < 0 ||  
@@ -795,6 +1121,73 @@ static int parse_event(
     return 0;
 }
 
+/*
+ * Event sequence tidak boleh lebih kecil dari last_event_id yang sudah
+ * tersimpan. Jika lebih kecil, file sequence mungkin dipulihkan dari backup
+ * lama dan ID baru dapat bertabrakan dengan event yang sudah dikreditkan.
+ * Pemanggil memegang event lock dan state lock.
+ */
+static int validate_sequence_floor(unsigned long long last_event_id,
+                                   unsigned long long *sequence_out)
+{
+    FILE *fp = fopen(SEQ_FILE, "r");
+    char line[64];
+    char *end;
+    unsigned long long sequence;
+
+    if (!fp) {
+        fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\n");
+        return -1;
+    }
+
+    if (!fgets(line, sizeof(line), fp) ||
+        (!strchr(line, '\n') && !feof(fp))) {
+        fclose(fp);
+        fprintf(stderr, "Event sequence kosong atau terlalu panjang; antrean ditahan.\n");
+        return -1;
+    }
+
+    /*
+     * koin.c always writes one canonical decimal line terminated by newline.
+     * Reject signs, leading/trailing whitespace, extra records and missing
+     * newline so damaged sequence files fail closed.
+     */
+    if (line[0] < '0' || line[0] > '9') {
+        fclose(fp);
+        fprintf(stderr, "Event sequence tidak valid; antrean ditahan.\n");
+        return -1;
+    }
+
+    errno = 0;
+    sequence = strtoull(line, &end, 10);
+    if (errno == ERANGE || end == line || *end != '\n' || end[1] != '\0') {
+        fclose(fp);
+        fprintf(stderr, "Event sequence harus satu baris angka kanonik; antrean ditahan.\n");
+        return -1;
+    }
+
+    int ch = fgetc(fp);
+    if (ch != EOF || ferror(fp)) {
+        fclose(fp);
+        fprintf(stderr, "Event sequence memiliki data tambahan atau gagal dibaca; antrean ditahan.\n");
+        return -1;
+    }
+    fclose(fp);
+
+    if (sequence_out)
+        *sequence_out = sequence;
+
+    if (sequence < last_event_id) {
+        fprintf(stderr,
+                "Event sequence (%llu) lebih kecil dari last_event_id (%llu); "
+                "antrean ditahan untuk audit.\n",
+                sequence, last_event_id);
+        return -1;
+    }
+
+    return 0;
+}
+
 
 /*
  * Rotasi antrean ketika LOCK_FILE sudah dikunci
@@ -829,6 +1222,9 @@ static int rotate_queue_locked(void)
     if (rename(EVENT_FILE, PENDING_FILE) < 0)
         return -1;
 
+    if (coinpulse_sync_parent(PENDING_FILE) < 0)
+        return -1;
+
     /*
      * Buat file event baru.
      * Pending tetap dipertahankan jika gagal.
@@ -841,13 +1237,17 @@ static int rotate_queue_locked(void)
     if (close(fd) < 0)
         return -1;
 
+    if (coinpulse_sync_parent(EVENT_FILE) < 0)
+        return -1;
+
     return 1;
 }
 
 
 /*
- * Fungsi rotasi biasa.
- * Mengambil dan melepaskan LOCK_FILE sendiri.
+ * Flush antrean dari loop utama dengan event lock.
+ * flush_event_queue() dan process_pending() hanya boleh berjalan
+ * ketika pemanggil memegang LOCK_FILE.
  */
 static int rotate_queue(void)
 {
@@ -864,7 +1264,7 @@ static int rotate_queue(void)
         return -1;
     }
 
-    int result = rotate_queue_locked();
+    int result = flush_event_queue();
 
     if (flock(lockfd, LOCK_UN) < 0)
         result = -1;
@@ -910,8 +1310,83 @@ static void unlock_payment_state(int fd)
 }
 
 
+/*
+ * Preflight the complete, well-formed pending queue before applying any
+ * state changes. Event IDs may have gaps (a sequence reservation can fail
+ * before append), but they must be strictly increasing in file order.
+ *
+ * Return 1 for a fully valid ordered queue, 0 when the existing processor
+ * should handle a malformed/partial record, and -1 for I/O or ordering
+ * failure. Always rewind the stream before returning.
+ */
+static int validate_pending_order(FILE *fp, unsigned long long sequence)
+{
+    char line[BUFFER_SIZE];
+    unsigned long long previous_id = 0;
+    int have_previous = 0;
+    int result = 1;
+
+    if (fseek(fp, 0, SEEK_SET) < 0)
+        return -1;
+    clearerr(fp);
+
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned long long id;
+        long long timestamp, nominal;
+        int pulses;
+
+        if (!strchr(line, '\n') && !feof(fp)) {
+            result = 0;
+            break;
+        }
+
+        if (parse_event(line, &id, &timestamp, &nominal, &pulses) < 0) {
+            result = 0;
+            break;
+        }
+
+        (void)timestamp;
+        (void)nominal;
+        (void)pulses;
+
+        if (id > sequence) {
+            fprintf(stderr,
+                    "Pending event ID %llu melebihi sequence tersimpan %llu. "
+                    "Pending ditahan tanpa perubahan saldo.\n",
+                    id, sequence);
+            result = -1;
+            break;
+        }
+
+        if (have_previous && id <= previous_id) {
+            fprintf(stderr,
+                    "Urutan event ID tidak valid: %llu setelah %llu. "
+                    "Pending ditahan tanpa perubahan saldo.\n",
+                    id, previous_id);
+            result = -1;
+            break;
+        }
+
+        previous_id = id;
+        have_previous = 1;
+    }
+
+    if (ferror(fp))
+        result = -1;
+
+    clearerr(fp);
+    if (fseek(fp, 0, SEEK_SET) < 0)
+        return -1;
+
+    return result;
+}
+
 static int process_pending(void)
 {
+    /* Reconcile an interrupted prior save before replay or worker activation. */
+    if (state_guard_reconcile() < 0)
+        return -1;
+
     FILE *fp = fopen(PENDING_FILE, "r+");
 
     if (!fp)
@@ -934,6 +1409,13 @@ static int process_pending(void)
         return -1;
     }
 
+    unsigned long long sequence = 0;
+    if (validate_sequence_floor(state.last_event_id, &sequence) < 0) {
+        fclose(fp);
+        unlock_payment_state(lockfd);
+        return -1;
+    }
+
     char line[BUFFER_SIZE];
 
     unsigned long long id;
@@ -941,9 +1423,15 @@ static int process_pending(void)
     int pulses;
 
     int result = 0;
-    int restart_needed = 0;
+    int order_check = validate_pending_order(fp, sequence);
 
-    while (1) {
+    if (order_check < 0) {
+        fprintf(stderr,
+                "Pending event order check failed; queue retained.\n");
+        result = -1;
+    }
+
+    while (result == 0) {
         long line_start = ftell(fp);
 
         if (line_start < 0) {
@@ -1013,6 +1501,10 @@ static int process_pending(void)
                 if (close(badfd) < 0)
                     bad_result = -1;
 
+                if (bad_result == 0 &&
+                    coinpulse_sync_parent(BAD_FILE) < 0)
+                    bad_result = -1;
+
                 if (bad_result < 0) {
                     perror("Menyimpan event karantina");
                     result = -1;
@@ -1075,7 +1567,8 @@ static int process_pending(void)
             timestamp >= state.started_at &&
             timestamp <= state.coin_deadline &&
             timestamp <= now &&
-            nominal > 0 &&
+            nominal >= 500 &&
+            nominal % 500 == 0 &&
             state.balance <= LLONG_MAX - nominal &&
             timestamp <= LLONG_MAX - coin_window_duration) {
 
@@ -1099,10 +1592,6 @@ static int process_pending(void)
             fprintf(stderr, "Gagal menyimpan state!\n");
             result = -1;
             break;
-        }
-
-        if (credited) {
-            restart_needed = 1;
         }
 
         if (credited) {
@@ -1131,30 +1620,61 @@ static int process_pending(void)
         result = -1;
     }
 
+    unlock_payment_state(lockfd);
+
     /*
-     * Pending dihapus hanya jika semua event yang tersisa
-     * sudah diproses atau potongan terakhir berhasil dikarantina.
+     * Rekonsiliasi TX_LOW hanya sekali untuk setiap last_event_id.
+     * Jika unlink pending gagal setelah rekonsiliasi sukses, retry
+     * tidak akan mematikan/menyalakan worker berulang kali.
+     *
+     * Jika worker hilang, status READY tetap memaksa recovery.
+     */
+    if (result == 0) {
+        if (state.active == 1 &&
+            state.committed == 0 &&
+            state.coin_deadline > (long long)time(NULL)) {
+
+            int worker_ready =
+                (system(TX_LOW_BIN " --status >/dev/null 2>&1") == 0);
+
+            if (!tx_low_reconciled_valid ||
+                tx_low_reconciled_event_id != state.last_event_id ||
+                !worker_ready) {
+
+                if (tx_low_stop_checked(
+                        "sinkronisasi deadline event koin") < 0) {
+                    result = -1;
+                } else if (tx_low_start_for_deadline(
+                               state.coin_deadline) < 0) {
+                    fprintf(stderr,
+                            "Event: TX_LOW gagal diselaraskan dengan deadline; pending dipertahankan per retry.\n");
+                    tx_low_stop_checked(
+                        "retry sinkronisasi deadline event koin");
+                    result = -1;
+                }
+            }
+        }
+
+        if (result == 0) {
+            tx_low_reconciled_event_id = state.last_event_id;
+            tx_low_reconciled_valid = 1;
+        }
+    }
+
+    /*
+     * Pending baru dihapus setelah event aman diproses dan
+     * rekonsiliasi TX_LOW berhasil. last_event_id mencegah kredit ganda.
      */
     if (result == 0) {
         if (unlink(PENDING_FILE) < 0 && errno != ENOENT) {
             perror("Menghapus pending");
             result = -1;
-        }
-    }
-
-    unlock_payment_state(lockfd);
-
-    if (restart_needed) {
-        if (tx_low_restart_or_recover() < 0) { result = -1; }
-
-        if (tx_low_wait_ready() < 0) {
-            fprintf(stderr,
-                    "Event: TX_LOW tidak mencapai READY setelah kredit koin.\n");
-
-            tx_low_control(TX_LOW_STOP);
+        } else if (coinpulse_sync_parent(PENDING_FILE) < 0) {
+            perror("Menyinkronkan penghapusan pending");
             result = -1;
         }
     }
+
     return result;
 }
 
@@ -1247,179 +1767,156 @@ static int valid_mac(const char *mac)
 
 
 static void handle_start(
-    const char *ip,
-    const char *mac,
-    char *response,
-    size_t response_size
+    const char *ip, const char *mac,
+    char *response, size_t response_size
 )
 {
     struct in_addr addr;
-
-    if (inet_pton(AF_INET, ip, &addr) != 1 ||
-        !valid_mac(mac)) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"invalid_identity\"}\n");
-        return;
-    }
-
-    int lockfd = lock_payment_state();
-
-    if (lockfd < 0) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_lock_failed\"}\n");
-        return;
-    }
-
+    int event_lockfd = -1, state_lockfd = -1;
+    int resumed = 0;
     PaymentState state;
 
+    if (inet_pton(AF_INET, ip, &addr) != 1 || !valid_mac(mac)) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"invalid_identity\"}\n");
+        return;
+    }
+
+    /* Lock lifecycle selalu event queue -> payment state. */
+    event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    if (event_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"event_lock_open_failed\"}\n");
+        goto out;
+    }
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR) continue;
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
+        goto out;
+    }
+
+    /* Selesaikan antrean sebelum membaca/membuat sesi. */
+    if (flush_event_queue() < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"event_flush_failed\"}\n");
+        goto out;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"state_lock_failed\"}\n");
+        goto out;
+    }
     if (load_state(&state) < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_read_failed\"}\n");
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"state_read_failed\"}\n");
+        goto out;
     }
 
     long long now = (long long)time(NULL);
-
     if (now <= 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"clock_error\"}\n");
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"clock_error\"}\n");
+        goto out;
     }
-
-    int resumed = 0;
-
-    /*
-     * COMMIT sudah dilakukan, tetapi autentikasi
-     * openNDS belum dikonfirmasi.
-     */
     if (state.committed == 1) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"commit_pending\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+                 "{\"success\":false,\"error\":\"commit_pending\"}\n");
+        goto out;
     }
 
     if (state.active) {
-
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
-
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"session_busy\"}\n");
-
-            unlock_payment_state(lockfd);
-            return;
+                     "{\"success\":false,\"error\":\"session_busy\"}\n");
+            goto out;
         }
-
-        /* Jendela pemasukan koin sudah habis. */
         if (now >= state.coin_deadline) {
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"coin_window_expired\"}\n");
-
-            unlock_payment_state(lockfd);
-            return;
+                     "{\"success\":false,\"error\":\"coin_window_expired\"}\n");
+            goto out;
         }
-
-        /* Perangkat sama: saldo tetap. */
         resumed = 1;
-
     } else {
-
-        /*
-         * Membuat sesi baru.
-         * last_event_id sengaja tidak direset.
-         */
         state.active = 1;
         state.balance = 0;
         state.started_at = now;
         state.expires_at = 0;
         state.coin_deadline = 0;
-
         state.committed = 0;
         state.paid_amount = 0;
         state.committed_at = 0;
-
-        snprintf(state.owner_ip,
-                 sizeof(state.owner_ip), "%s", ip);
-
-        snprintf(state.owner_mac,
-                 sizeof(state.owner_mac), "%s", mac);
+        snprintf(state.owner_ip, sizeof(state.owner_ip), "%s", ip);
+        snprintf(state.owner_mac, sizeof(state.owner_mac), "%s", mac);
     }
 
-    if (now > LLONG_MAX - coin_window_duration) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"clock_overflow\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
+    /*
+     * START baru membuat coin window. START ulang dari pemilik sesi
+     * yang sama tidak boleh memperpanjang deadline; hanya event koin
+     * valid yang boleh menggesernya.
+     */
+    if (!resumed) {
+        if (now > LLONG_MAX - coin_window_duration) {
+            snprintf(response, response_size,
+                     "{\"success\":false,\"error\":\"clock_overflow\"}\n");
+            goto out;
+        }
+        state.coin_deadline = now + coin_window_duration;
+        if (save_state(&state) < 0) {
+            snprintf(response, response_size,
+                     "{\"success\":false,\"error\":\"state_save_failed\"}\n");
+            goto out;
+        }
     }
 
-    state.coin_deadline = now + coin_window_duration;
+    unlock_payment_state(state_lockfd);
+    state_lockfd = -1;
 
-    if (save_state(&state) < 0) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_save_failed\"}\n");
-
-        unlock_payment_state(lockfd);
-        return;
-    }
-
-    unlock_payment_state(lockfd);
-
+    /* Event lock mencegah CANCEL/COMMIT/expiry menyela START TX_LOW. */
     if (resumed) {
-        if (tx_low_restart_or_recover() < 0) {
-            tx_low_control(TX_LOW_STOP);
+        /*
+         * Pulihkan worker hanya untuk sisa deadline tersimpan.
+         * Jangan gunakan --restart karena itu dapat memulai timer penuh
+         * dan melampaui coin_deadline.
+         */
+        if (tx_low_stop_checked("START ulang sesi aktif") < 0 ||
+            tx_low_start_for_deadline(state.coin_deadline) < 0) {
+            tx_low_stop_checked("cleanup START ulang sesi aktif");
             snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"tx_low_not_ready\"}\n");
-            return;
+                     "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+            goto out;
         }
-    } else {
-        if (tx_low_control(TX_LOW_START) < 0) {
-            tx_low_control(TX_LOW_STOP);
-            snprintf(response, response_size,
-                     "{\"success\":false,"
-                     "\"error\":\"tx_low_not_ready\"}\n");
-            return;
-        }
+    } else if (tx_low_control(TX_LOW_START) < 0) {
+        tx_low_stop_checked("START gagal atau READY tidak tercapai");
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+        goto out;
     }
 
     if (tx_low_wait_ready() < 0) {
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("START gagal atau READY tidak tercapai");
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"tx_low_not_ready\"}\n");
-        return;
+                 "{\"success\":false,\"error\":\"tx_low_not_ready\"}\n");
+        goto out;
     }
 
     snprintf(response, response_size,
-             "{\"success\":true,"
-             "\"action\":\"%s\","
-             "\"active\":%d,"
-             "\"balance\":%lld,"
+             "{\"success\":true,\"action\":\"%s\","
+             "\"active\":%d,\"balance\":%lld,"
              "\"coin_deadline\":%lld}\n",
              resumed ? "resumed" : "started",
-             state.active,
-             state.balance,
-             state.coin_deadline);
+             state.active, state.balance, state.coin_deadline);
 
-}
-
-
-
-static void serve_socket_once(int server_fd)
+out:
+    if (state_lockfd >= 0) unlock_payment_state(state_lockfd);
+    if (event_lockfd >= 0) {
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+    }
+}static void serve_socket_once(int server_fd)
 {
     int client = accept(server_fd, NULL, NULL);
 
@@ -1674,6 +2171,18 @@ close(client);
  */
 static int flush_event_queue(void)
 {
+    struct stat intent_st;
+    /* lstat treats symlinks and unexpected objects as present. */
+    if (lstat(INTENT_FILE, &intent_st) == 0 || errno != ENOENT) {
+        fprintf(stderr, "Intent event ada/tidak dapat diperiksa; queue ditahan.\n");
+        errno = EBUSY;
+        return -1;
+    }
+    if (lstat(INTENT_TEMP_FILE, &intent_st) == 0 || errno != ENOENT) {
+        fprintf(stderr, "Intent temp ada/tidak dapat diperiksa; queue ditahan.\n");
+        errno = EBUSY;
+        return -1;
+    }
     /*
      * Proses pending lama terlebih dahulu.
      */
@@ -1715,32 +2224,20 @@ static int flush_event_queue(void)
 
 static int expire_payment_session(void)
 {
-    int event_lockfd = open(
-        LOCK_FILE,
-        O_CREAT | O_RDWR,
-        0600
-    );
-
+    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
     if (event_lockfd < 0) {
-        fprintf(stderr,
-                "Expiry: gagal membuka event lock.\n");
+        fprintf(stderr, "Expiry: gagal membuka event lock.\n");
         return -1;
     }
 
     while (flock(event_lockfd, LOCK_EX) < 0) {
         if (errno == EINTR)
             continue;
-
-        fprintf(stderr,
-                "Expiry: gagal mengunci event queue.\n");
+        fprintf(stderr, "Expiry: gagal mengunci event queue.\n");
         close(event_lockfd);
         return -1;
     }
 
-    /*
-     * Pastikan semua event koin diproses
-     * sebelum sesi diperiksa.
-     */
     if (flush_event_queue() < 0) {
         fprintf(stderr,
                 "Expiry: event flush gagal, sesi dipertahankan.\n");
@@ -1750,20 +2247,16 @@ static int expire_payment_session(void)
     }
 
     int state_lockfd = lock_payment_state();
-
     if (state_lockfd < 0) {
-        fprintf(stderr,
-                "Expiry: gagal mengunci payment state.\n");
+        fprintf(stderr, "Expiry: gagal mengunci payment state.\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return -1;
     }
 
     PaymentState state;
-
     if (load_state(&state) < 0) {
-        fprintf(stderr,
-                "Expiry: gagal membaca payment state.\n");
+        fprintf(stderr, "Expiry: gagal membaca payment state.\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -1771,63 +2264,97 @@ static int expire_payment_session(void)
     }
 
     long long now = (long long)time(NULL);
-    int expired = 0;
-    int result = 0;
-
     if (now <= 0) {
-        fprintf(stderr,
-                "Expiry: waktu sistem tidak valid.\n");
+        fprintf(stderr, "Expiry: waktu sistem tidak valid.\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return -1;
     }
 
-    if (state.active == 1 &&
-        state.committed == 0 &&
-        state.coin_deadline > 0 &&
-        now >= state.coin_deadline) {
+    if (state.active != 1 || state.committed != 0 ||
+        state.coin_deadline <= 0 || now < state.coin_deadline) {
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return 0;
+    }
 
+    /* Bebaskan state lock agar statusd tetap dapat membaca saat STOP. */
+    unlock_payment_state(state_lockfd);
+
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        fprintf(stderr,
+                "Expiry: TX_LOW gagal dihentikan; sesi dipertahankan.\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return -1;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
+        fprintf(stderr,
+                "Expiry: STOP berhasil tetapi state lock ulang gagal; "
+                "expiry akan dicoba lagi.\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return -1;
+    }
+
+    if (load_state(&state) < 0) {
+        fprintf(stderr,
+                "Expiry: STOP berhasil tetapi state tidak dapat dibaca; "
+                "expiry akan dicoba lagi.\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return -1;
+    }
+
+    now = (long long)time(NULL);
+    if (now <= 0) {
+        fprintf(stderr,
+                "Expiry: waktu sistem tidak valid setelah STOP.\n");
+        unlock_payment_state(state_lockfd);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return -1;
+    }
+
+    if (state.active == 1 && state.committed == 0 &&
+        state.coin_deadline > 0 && now >= state.coin_deadline) {
         state.active = 0;
         state.balance = 0;
         state.started_at = 0;
         state.expires_at = 0;
         state.coin_deadline = 0;
-
-        snprintf(state.owner_ip,
-                 sizeof(state.owner_ip), "-");
-        snprintf(state.owner_mac,
-                 sizeof(state.owner_mac), "-");
-
+        snprintf(state.owner_ip, sizeof(state.owner_ip), "-");
+        snprintf(state.owner_mac, sizeof(state.owner_mac), "-");
         state.committed = 0;
         state.paid_amount = 0;
         state.committed_at = 0;
 
-        /*
-         * last_event_id sengaja dipertahankan.
-         */
+        /* last_event_id sengaja dipertahankan. */
         if (save_state(&state) < 0) {
             fprintf(stderr,
-                    "Expiry: gagal menyimpan state.\n");
-            result = -1;
-        } else {
-            printf("Expiry: sesi kedaluwarsa dilepas; "
-                   "last_event_id=%llu dipertahankan.\n",
-                   state.last_event_id);
-            fflush(stdout);
-            expired = 1;
+                    "Expiry: STOP berhasil tetapi penyimpanan state gagal; "
+                    "expiry akan dicoba lagi.\n");
+            unlock_payment_state(state_lockfd);
+            flock(event_lockfd, LOCK_UN);
+            close(event_lockfd);
+            return -1;
         }
+
+        printf("Expiry: sesi kedaluwarsa dilepas; "
+               "last_event_id=%llu dipertahankan.\n",
+               state.last_event_id);
+        fflush(stdout);
     }
 
     unlock_payment_state(state_lockfd);
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
-
-    if (expired && tx_low_control(TX_LOW_STOP) < 0) {
-        result = -1;
-    }
-
-    return result;
+    return 0;
 }
 
 static int recover_tx_low(void)
@@ -1841,6 +2368,12 @@ static int recover_tx_low(void)
     /* Pastikan worker lama berhenti terlebih dahulu. */
     if (tx_low_control(TX_LOW_STOP) < 0) {
         fprintf(stderr, "Recovery: TX_LOW gagal dihentikan.\n");
+        return -1;
+    }
+
+    /* Reopen an interrupted guard only after syncing the state directory. */
+    if (state_guard_reconcile() < 0) {
+        fprintf(stderr, "Recovery: payment state guard tetap tertutup.\n");
         return -1;
     }
 
@@ -1873,6 +2406,8 @@ static int recover_tx_low(void)
     unlock_payment_state(lockfd);
 
     if (state.active != 1 || state.committed != 0) {
+        tx_low_reconciled_event_id = state.last_event_id;
+        tx_low_reconciled_valid = 1;
         printf("Recovery: tidak ada sesi koin aktif; TX_LOW tetap berhenti.\n");
         return 0;
     }
@@ -1892,7 +2427,7 @@ static int recover_tx_low(void)
     }
 
     snprintf(command, sizeof(command),
-             "/root/tx_low --start-for %d >/dev/null 2>&1 &",
+             TX_LOW_BIN " --start-for %d >/dev/null 2>&1 &",
              (int)remaining);
     if (tx_low_control(command) < 0) {
         fprintf(stderr, "Recovery: gagal menjalankan TX_LOW.\n");
@@ -1901,13 +2436,112 @@ static int recover_tx_low(void)
     if (tx_low_wait_ready() < 0) {
         fprintf(stderr,
                 "Recovery: TX_LOW gagal mencapai READY.\n");
-        tx_low_control(TX_LOW_STOP);
+        tx_low_stop_checked("pemulihan setelah READY gagal");
         return -1;
     }
+
+    tx_low_reconciled_event_id = state.last_event_id;
+    tx_low_reconciled_valid = 1;
 
     printf("Recovery: TX_LOW dimulai kembali selama %d detik.\n",
            (int)remaining);
     return 0;
+}
+
+/*
+ * Pemeriksaan berkala worker TX_LOW.
+ * Memakai urutan lock event -> state yang sama dengan START/COMMIT/CANCEL.
+ */
+static int ensure_active_tx_low(void)
+{
+    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int state_lockfd;
+    int result = 0;
+    int worker_ready;
+    int worker_markers;
+    PaymentState state;
+    long long now;
+
+    if (state_guard_reconcile() < 0) {
+        tx_low_stop_checked("payment state guard tertutup pada health check");
+        return -1;
+    }
+
+    if (event_lockfd < 0)
+        return -1;
+
+    while (flock(event_lockfd, LOCK_EX) < 0) {
+        if (errno == EINTR)
+            continue;
+        close(event_lockfd);
+        return -1;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
+        result = -1;
+        goto out;
+    }
+
+    if (load_state(&state) < 0) {
+        unlock_payment_state(state_lockfd);
+        result = -1;
+        goto out;
+    }
+
+    now = (long long)time(NULL);
+    unlock_payment_state(state_lockfd);
+
+    if (now <= 0) {
+        result = -1;
+        goto out;
+    }
+
+    worker_ready =
+        (system(TX_LOW_BIN " --status >/dev/null 2>&1") == 0);
+    worker_markers =
+        (access("/var/run/tx_low.pid", F_OK) == 0 ||
+         access("/var/run/tx_low.ready", F_OK) == 0);
+
+    if (state.active == 1 && state.committed == 0 &&
+        state.coin_deadline > now) {
+
+        if (!tx_low_reconciled_valid ||
+            tx_low_reconciled_event_id != state.last_event_id ||
+            !worker_ready) {
+
+            if (tx_low_stop_checked(
+                    "pemeriksaan berkala worker TX_LOW") < 0) {
+                result = -1;
+            } else if (tx_low_start_for_deadline(
+                           state.coin_deadline) < 0) {
+                fprintf(stderr,
+                        "Health check: TX_LOW gagal dipulihkan sampai READY.\n");
+                tx_low_stop_checked(
+                    "cleanup health check TX_LOW gagal");
+                result = -1;
+            } else {
+                tx_low_reconciled_event_id = state.last_event_id;
+                tx_low_reconciled_valid = 1;
+            }
+        }
+    } else {
+        if (worker_ready || worker_markers) {
+            if (tx_low_stop_checked(
+                    "memastikan TX_LOW berhenti tanpa sesi aktif") < 0)
+                result = -1;
+        }
+
+        if (result == 0) {
+            tx_low_reconciled_event_id = state.last_event_id;
+            tx_low_reconciled_valid = 1;
+        }
+    }
+
+out:
+    flock(event_lockfd, LOCK_UN);
+    close(event_lockfd);
+    return result;
 }
 
 
@@ -1919,149 +2553,114 @@ static void handle_commit(
 )
 {
     struct in_addr addr;
-    int stop_tx_low = 0;
 
-    if (inet_pton(AF_INET, ip, &addr) != 1 ||
-        !valid_mac(mac)) {
+    if (inet_pton(AF_INET, ip, &addr) != 1 || !valid_mac(mac)) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"invalid_identity\"}\n");
+                 "{\"success\":false,\"error\":\"invalid_identity\"}\n");
         return;
     }
 
-    /*
-     * Ambil LOCK_FILE terlebih dahulu.
-     * koin tidak dapat menulis event selama COMMIT.
-     */
-    int event_lockfd = open(
-        LOCK_FILE,
-        O_CREAT | O_RDWR,
-        0600
-    );
-
+    /* Event lock mencegah event koin masuk di tengah COMMIT. */
+    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
     if (event_lockfd < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"event_lock_failed\"}\n");
+                 "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
         return;
     }
 
     while (flock(event_lockfd, LOCK_EX) < 0) {
         if (errno == EINTR)
             continue;
-
         close(event_lockfd);
-
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"event_lock_failed\"}\n");
+                 "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
         return;
     }
 
-    /*
-     * Proses semua event sebelum saldo dikunci.
-     * LOCK_FILE tetap dipegang.
-     */
     if (flush_event_queue() < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"event_flush_failed\"}\n");
-
+                 "{\"success\":false,\"error\":\"event_flush_failed\"}\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
-    /*
-     * Baru sekarang ambil STATE_LOCK_FILE.
-     */
     int state_lockfd = lock_payment_state();
-
     if (state_lockfd < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_lock_failed\"}\n");
-
+                 "{\"success\":false,\"error\":\"state_lock_failed\"}\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
     PaymentState state;
-
     if (load_state(&state) < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_read_failed\"}\n");
-
+                 "{\"success\":false,\"error\":\"state_read_failed\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
-    /*
-     * COMMIT sebelumnya sudah berhasil.
-     * Kembalikan hasil tersimpan agar idempotent.
-     */
+    /* COMMIT ulang idempotent, tetapi tetap harus memastikan STOP berhasil. */
     if (state.committed == 1 || state.committed == 2) {
-
         if (strcmp(state.owner_ip, ip) != 0 ||
             strcasecmp(state.owner_mac, mac) != 0) {
-
             snprintf(response, response_size,
                      "{\"success\":false,"
                      "\"error\":\"session_owner_mismatch\"}\n");
-
-        } else {
-            long long units = state.paid_amount / 500;
-
-            if (state.paid_amount <= 0 ||
-                state.paid_amount % 500 != 0 ||
-                units > LLONG_MAX / 1800 ||
-                state.committed_at <= 0 ||
-                state.expires_at <= state.committed_at) {
-
-                snprintf(response, response_size,
-                         "{\"success\":false,"
-                         "\"error\":\"committed_state_invalid\"}\n");
-
-                unlock_payment_state(state_lockfd);
-                flock(event_lockfd, LOCK_UN);
-                close(event_lockfd);
-                return;
-            }
-
-            long long duration_minutes = units * 30;
-
-            snprintf(response, response_size,
-                     "{\"success\":true,"
-                     "\"action\":\"already_committed\","
-                     "\"committed\":%d,"
-                     "\"paid_amount\":%lld,"
-                     "\"duration_minutes\":%lld,"
-                     "\"expires_at\":%lld}\n",
-                     state.committed,
-                     state.paid_amount,
-                     duration_minutes,
-                     state.expires_at);
-            stop_tx_low = 1;
+            unlock_payment_state(state_lockfd);
+            flock(event_lockfd, LOCK_UN);
+            close(event_lockfd);
+            return;
         }
 
+        long long units = state.paid_amount / 500;
+        if (state.paid_amount <= 0 || state.paid_amount % 500 != 0 ||
+            units > LLONG_MAX / 1800 || state.committed_at <= 0 ||
+            state.expires_at <= state.committed_at) {
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"committed_state_invalid\"}\n");
+            unlock_payment_state(state_lockfd);
+            flock(event_lockfd, LOCK_UN);
+            close(event_lockfd);
+            return;
+        }
+
+        int committed = state.committed;
+        long long paid_amount = state.paid_amount;
+        long long duration_minutes = units * 30;
+        long long expires_at = state.expires_at;
         unlock_payment_state(state_lockfd);
+
+        if (tx_low_control(TX_LOW_STOP) < 0) {
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"tx_low_stop_failed\","
+                     "\"committed\":%d,\"paid_amount\":%lld}\n",
+                     committed, paid_amount);
+            flock(event_lockfd, LOCK_UN);
+            close(event_lockfd);
+            return;
+        }
+
+        snprintf(response, response_size,
+                 "{\"success\":true,"
+                 "\"action\":\"already_committed\","
+                 "\"committed\":%d,\"paid_amount\":%lld,"
+                 "\"duration_minutes\":%lld,\"expires_at\":%lld}\n",
+                 committed, paid_amount, duration_minutes, expires_at);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
-        if (stop_tx_low) {
-            tx_low_control(TX_LOW_STOP);
-        }
         return;
-}
+    }
 
     if (!state.active) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"no_active_session\"}\n");
-
+                 "{\"success\":false,\"error\":\"no_active_session\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -2070,24 +2669,18 @@ static void handle_commit(
 
     if (strcmp(state.owner_ip, ip) != 0 ||
         strcasecmp(state.owner_mac, mac) != 0) {
-
         snprintf(response, response_size,
                  "{\"success\":false,"
                  "\"error\":\"session_owner_mismatch\"}\n");
-
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
-    if (state.balance <= 0 ||
-        state.balance % 500 != 0) {
-
+    if (state.balance <= 0 || state.balance % 500 != 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"invalid_balance\"}\n");
-
+                 "{\"success\":false,\"error\":\"invalid_balance\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -2095,12 +2688,9 @@ static void handle_commit(
     }
 
     long long units = state.balance / 500;
-
     if (units > LLONG_MAX / 1800) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"duration_overflow\"}\n");
-
+                 "{\"success\":false,\"error\":\"duration_overflow\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -2110,14 +2700,9 @@ static void handle_commit(
     long long duration_seconds = units * 1800;
     long long duration_minutes = units * 30;
     long long now = (long long)time(NULL);
-
-    if (now <= 0 ||
-        now > LLONG_MAX - duration_seconds) {
-
+    if (now <= 0 || now > LLONG_MAX - duration_seconds) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"clock_error\"}\n");
-
+                 "{\"success\":false,\"error\":\"clock_error\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -2127,45 +2712,65 @@ static void handle_commit(
     state.paid_amount = state.balance;
     state.committed_at = now;
     state.expires_at = now + duration_seconds;
-
     state.balance = 0;
     state.active = 0;
     state.coin_deadline = 0;
     state.committed = 1;
 
-    if (save_state(&state) < 0) {
+    int save_result = save_state(&state);
+    if (save_result < 0 && save_result != -2) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_save_failed\"}\n");
-
+                 "{\"success\":false,\"error\":\"state_save_failed\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
-    snprintf(response, response_size,
-             "{\"success\":true,"
-             "\"action\":\"committed\","
-             "\"committed\":%d,"
-             "\"paid_amount\":%lld,"
-             "\"duration_minutes\":%lld,"
-             "\"expires_at\":%lld}\n",
-             state.committed,
-             state.paid_amount,
-             duration_minutes,
-             state.expires_at);
+    int state_sync_uncertain = (save_result == -2);
+
+    int committed = state.committed;
+    long long paid_amount = state.paid_amount;
+    long long expires_at = state.expires_at;
+    unlock_payment_state(state_lockfd);
 
     /*
-     * Urutan pelepasan kebalikan dari pengambilan.
+     * State rename has published COMMIT even when parent-directory fsync
+     * failed. Always stop TX_LOW in that case; never leave coin collection
+     * running after a committed state became visible.
      */
-    unlock_payment_state(state_lockfd);
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"tx_low_stop_failed\","
+                 "\"committed\":%d,\"paid_amount\":%lld}\n",
+                 committed, paid_amount);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (state_sync_uncertain) {
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_sync_uncertain\","
+                 "\"committed\":%d,\"paid_amount\":%lld,"
+                 "\"duration_minutes\":%lld,\"expires_at\":%lld}\n",
+                 committed, paid_amount, duration_minutes, expires_at);
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    snprintf(response, response_size,
+             "{\"success\":true,\"action\":\"committed\","
+             "\"committed\":%d,\"paid_amount\":%lld,"
+             "\"duration_minutes\":%lld,\"expires_at\":%lld}\n",
+             committed, paid_amount, duration_minutes, expires_at);
+
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
-    
-    tx_low_control(TX_LOW_STOP);
 }
-
 
 static void handle_ack(
     const char *ip,
@@ -2262,65 +2867,49 @@ static void handle_cancel(
 )
 {
     struct in_addr addr;
-
-    if (inet_pton(AF_INET, ip, &addr) != 1 ||
-        !valid_mac(mac)) {
+    if (inet_pton(AF_INET, ip, &addr) != 1 || !valid_mac(mac)) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"invalid_identity\"}\n");
+                 "{\"success\":false,\"error\":\"invalid_identity\"}\n");
         return;
     }
 
-    int event_lockfd = open(
-        LOCK_FILE,
-        O_CREAT | O_RDWR,
-        0600
-    );
-
+    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
     if (event_lockfd < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"event_lock_failed\"}\n");
+                 "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
         return;
     }
 
     while (flock(event_lockfd, LOCK_EX) < 0) {
         if (errno == EINTR)
             continue;
-
         close(event_lockfd);
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"event_lock_failed\"}\n");
+                 "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
         return;
     }
 
     if (flush_event_queue() < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"event_flush_failed\"}\n");
+                 "{\"success\":false,\"error\":\"event_flush_failed\"}\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
     int state_lockfd = lock_payment_state();
-
     if (state_lockfd < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_lock_failed\"}\n");
+                 "{\"success\":false,\"error\":\"state_lock_failed\"}\n");
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
     PaymentState state;
-
     if (load_state(&state) < 0) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_read_failed\"}\n");
+                 "{\"success\":false,\"error\":\"state_read_failed\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -2339,8 +2928,7 @@ static void handle_cancel(
 
     if (!state.active) {
         snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"no_active_session\"}\n");
+                 "{\"success\":false,\"error\":\"no_active_session\"}\n");
         unlock_payment_state(state_lockfd);
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
@@ -2358,49 +2946,121 @@ static void handle_cancel(
         return;
     }
 
+    long long original_deadline = state.coin_deadline;
+    unlock_payment_state(state_lockfd);
+
+    /* STOP harus berhasil sebelum saldo/sesi dihapus. */
+    if (tx_low_control(TX_LOW_STOP) < 0) {
+        snprintf(response, response_size,
+                 "{\"success\":false,\"error\":\"tx_low_stop_failed\"}\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    state_lockfd = lock_payment_state();
+    if (state_lockfd < 0) {
+        if (tx_low_start_for_deadline(original_deadline) < 0)
+            fprintf(stderr, "CANCEL: pemulihan TX_LOW setelah lock gagal.\n");
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_lock_failed_after_stop\"}\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (load_state(&state) < 0) {
+        unlock_payment_state(state_lockfd);
+        if (tx_low_start_for_deadline(original_deadline) < 0)
+            fprintf(stderr, "CANCEL: pemulihan TX_LOW setelah read gagal.\n");
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"state_read_failed_after_stop\"}\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
+    if (!state.active || state.committed != 0 ||
+        strcmp(state.owner_ip, ip) != 0 ||
+        strcasecmp(state.owner_mac, mac) != 0) {
+        unlock_payment_state(state_lockfd);
+        if (tx_low_start_for_deadline(original_deadline) < 0)
+            fprintf(stderr, "CANCEL: pemulihan TX_LOW setelah state berubah gagal.\n");
+        snprintf(response, response_size,
+                 "{\"success\":false,"
+                 "\"error\":\"session_changed_after_stop\"}\n");
+        flock(event_lockfd, LOCK_UN);
+        close(event_lockfd);
+        return;
+    }
+
     state.active = 0;
     state.balance = 0;
     state.started_at = 0;
     state.expires_at = 0;
     state.coin_deadline = 0;
-
     strcpy(state.owner_ip, "-");
     strcpy(state.owner_mac, "-");
-
     state.committed = 0;
     state.paid_amount = 0;
     state.committed_at = 0;
 
     /* last_event_id sengaja dipertahankan. */
-
-    if (save_state(&state) < 0) {
-        snprintf(response, response_size,
-                 "{\"success\":false,"
-                 "\"error\":\"state_save_failed\"}\n");
+    int save_result = save_state(&state);
+    if (save_result < 0) {
         unlock_payment_state(state_lockfd);
+
+        /*
+         * -2 means rename already published the cleared state, but the
+         * parent-directory fsync failed. Do not restart TX_LOW: doing so
+         * could accept new coins after CANCEL has visibly cleared the
+         * session. A later reboot will recover from whichever state the
+         * filesystem actually retained.
+         */
+        if (save_result == -2) {
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"state_sync_uncertain\"}\n");
+        } else if (tx_low_start_for_deadline(original_deadline) < 0) {
+            fprintf(stderr,
+                    "CANCEL: state save gagal dan TX_LOW tidak dapat dipulihkan.\n");
+            snprintf(response, response_size,
+                     "{\"success\":false,"
+                     "\"error\":\"state_save_failed_tx_low_restore_failed\"}\n");
+        } else {
+            snprintf(response, response_size,
+                     "{\"success\":false,\"error\":\"state_save_failed\"}\n");
+        }
         flock(event_lockfd, LOCK_UN);
         close(event_lockfd);
         return;
     }
 
     snprintf(response, response_size,
-             "{\"success\":true,"
-             "\"action\":\"cancelled\","
+             "{\"success\":true,\"action\":\"cancelled\","
              "\"last_event_id\":%llu}\n",
              state.last_event_id);
 
     unlock_payment_state(state_lockfd);
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
-
-    tx_low_control(TX_LOW_STOP);
 }
 
 int main(void)
 {
-    signal(SIGINT, handle_signal);
-    signal(SIGTERM, handle_signal);
-    signal(SIGPIPE, SIG_IGN);
+    int daemon_lockfd = acquire_daemon_lock();
+    if (daemon_lockfd < 0) {
+        fprintf(stderr,
+                "Paymentd: instance lain masih aktif atau daemon lock gagal; keluar.\n");
+        return 1;
+    }
+
+    if (install_signal_handlers() < 0) {
+        perror("Paymentd: gagal memasang signal handler");
+        return 1;
+    }
 
     if (read_coin_window_duration() < 0) {
         fprintf(stderr,
@@ -2442,54 +3102,86 @@ int main(void)
 
     printf("Last event ID: %llu\n", state.last_event_id);
 
-    int socket_fd = setup_socket();
-
-    if (socket_fd < 0)
-        return 1;
-
-    
+    /*
+     * Selesaikan recovery sebelum socket dibuka agar tidak ada perintah
+     * yang mengantre saat state dan TX_LOW belum direkonsiliasi.
+     */
     if (recover_tx_low() < 0) {
         fprintf(stderr,
                 "Paymentd: recovery TX_LOW gagal; daemon dibatalkan.\n");
+        return 1;
+    }
+
+    int socket_fd = setup_socket();
+
+    if (socket_fd < 0) {
+        fprintf(stderr,
+                "Paymentd: socket gagal dibuka setelah recovery; TX_LOW dihentikan.\n");
+        if (tx_low_stop_checked("socket setup failure") < 0)
+            fprintf(stderr,
+                    "CRITICAL: TX_LOW tidak berhasil dihentikan setelah socket gagal.\n");
+        return 1;
+    }
+
+    if (!running) {
+        int stop_result = tx_low_stop_checked("startup interrupted");
+        close(socket_fd);
+        unlink(SOCKET_FILE);
+        return stop_result == 0 ? 0 : 1;
+    }
+
+    ready_lock_fd = acquire_ready_lock();
+    if (ready_lock_fd < 0) {
+        fprintf(stderr,
+                "Paymentd: gagal menandai readiness; TX_LOW dihentikan.\n");
+        if (tx_low_stop_checked("readiness lock failure") < 0)
+            fprintf(stderr,
+                    "CRITICAL: TX_LOW belum terkonfirmasi STOP.\n");
         close(socket_fd);
         unlink(SOCKET_FILE);
         return 1;
     }
+
     printf("Sistem siap memproses antrean.\n");
     fflush(stdout);
 
     while (running) {
         expire_payment_session();
 
+        if (ensure_active_tx_low() < 0) {
+            fprintf(stderr,
+                    "Health check: TX_LOW belum dapat dipastikan aman.\n");
+        }
+
         serve_socket_once(socket_fd);
 
-        if (access(PENDING_FILE, F_OK) == 0) {
-            if (process_pending() < 0) {
-                fprintf(stderr,
-                        "Pemrosesan pending gagal, akan dicoba kembali.\n");
-            }
-        } else {
-            int rotated = rotate_queue();
-
-            if (rotated > 0) {
-                if (process_pending() < 0) {
-                    fprintf(stderr,
-                            "Pemrosesan pending gagal, akan dicoba kembali.\n");
-                }
-            } else if (rotated < 0) {
-                fprintf(stderr,
-                        "Rotasi antrean gagal, akan dicoba kembali.\n");
-            }
+        if (rotate_queue() < 0) {
+            fprintf(stderr,
+                    "Flush event queue gagal, akan dicoba kembali.\n");
         }
 
         sleep(1);
     }
 
-    tx_low_control(TX_LOW_STOP);
+    /* Mark the backend not-ready before shutdown begins. */
+    if (ready_lock_fd >= 0) {
+        close(ready_lock_fd);
+        ready_lock_fd = -1;
+    }
+
+    int stop_result = tx_low_stop_checked("shutdown paymentd");
     close(socket_fd);
     unlink(SOCKET_FILE);
 
+    if (stop_result < 0) {
+        fprintf(stderr,
+                "Paymentd keluar dengan status gagal karena TX_LOW "
+                "belum mengonfirmasi STOP.\n");
+        return 1;
+    }
+
     printf("Paymentd berhenti.\n");
+    close(daemon_lockfd);
     return 0;
     
 }
