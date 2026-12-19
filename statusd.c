@@ -16,8 +16,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define STATE_FILE "/tmp/payment-session.json"
-#define STATE_LOCK_FILE "/tmp/payment-state.lock"
+#include "coinpulse_paths.h"
+
 #ifndef SOCKET_FILE
 #define SOCKET_FILE "/tmp/paymentd.sock"
 #endif
@@ -242,12 +242,10 @@ static int read_state(PaymentState *state)
 
     fp = fopen(STATE_FILE, "r");
     if (!fp) {
-        if (errno == ENOENT) {
-            memset(state, 0, sizeof(*state));
-            strcpy(state->owner_ip, "-");
-            strcpy(state->owner_mac, "-");
-            result = 0;
-        }
+        /*
+         * State yang hilang bukan saldo nol. Hanya provisioning resmi
+         * yang boleh membuat state awal.
+         */
         goto done;
     }
 
