@@ -617,16 +617,12 @@ static int load_state(PaymentState *s)
 {
 FILE *fp = fopen(STATE_FILE, "r");
 
-if (!fp) {  
-    if (errno != ENOENT)  
-        return -1;  
-
-    memset(s, 0, sizeof(*s));  
-    snprintf(s->owner_ip, sizeof(s->owner_ip), "-");  
-    snprintf(s->owner_mac, sizeof(s->owner_mac), "-");  
-
-    return save_state(s);  
-}  
+if (!fp) {
+    if (errno == ENOENT)
+        fprintf(stderr,
+                "Payment state tidak ditemukan; provisioning eksplisit diperlukan.\n");
+    return -1;
+}
 
 char line[512];  
 
@@ -2686,19 +2682,27 @@ int main(void)
 
     printf("Last event ID: %llu\n", state.last_event_id);
 
-    int socket_fd = setup_socket();
-
-    if (socket_fd < 0)
-        return 1;
-
-    
+    /*
+     * Selesaikan recovery sebelum socket dibuka agar tidak ada perintah
+     * yang mengantre saat state dan TX_LOW belum direkonsiliasi.
+     */
     if (recover_tx_low() < 0) {
         fprintf(stderr,
                 "Paymentd: recovery TX_LOW gagal; daemon dibatalkan.\n");
-        close(socket_fd);
-        unlink(SOCKET_FILE);
         return 1;
     }
+
+    int socket_fd = setup_socket();
+
+    if (socket_fd < 0) {
+        fprintf(stderr,
+                "Paymentd: socket gagal dibuka setelah recovery; TX_LOW dihentikan.\n");
+        if (tx_low_stop_checked("socket setup failure") < 0)
+            fprintf(stderr,
+                    "CRITICAL: TX_LOW tidak berhasil dihentikan setelah socket gagal.\n");
+        return 1;
+    }
+
     printf("Sistem siap memproses antrean.\n");
     fflush(stdout);
 
