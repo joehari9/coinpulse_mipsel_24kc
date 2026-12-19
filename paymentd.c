@@ -876,33 +876,29 @@ static int validate_sequence_floor(unsigned long long last_event_id)
         return -1;
     }
 
+    /*
+     * koin.c always writes one canonical decimal line terminated by newline.
+     * Reject signs, leading/trailing whitespace, extra records and missing
+     * newline so damaged sequence files fail closed.
+     */
+    if (line[0] < '0' || line[0] > '9') {
+        fclose(fp);
+        fprintf(stderr, "Event sequence tidak valid; antrean ditahan.\\n");
+        return -1;
+    }
+
     errno = 0;
     sequence = strtoull(line, &end, 10);
-    if (errno == ERANGE || end == line) {
+    if (errno == ERANGE || end == line || *end != '\\n' || end[1] != '\\0') {
         fclose(fp);
-        fprintf(stderr, "Event sequence tidak valid; antrean ditahan.\n");
+        fprintf(stderr, "Event sequence harus satu baris angka kanonik; antrean ditahan.\\n");
         return -1;
     }
 
-    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
-        end++;
-    if (*end != '\0') {
+    int ch = fgetc(fp);
+    if (ch != EOF || ferror(fp)) {
         fclose(fp);
-        fprintf(stderr, "Event sequence berisi data tambahan; antrean ditahan.\n");
-        return -1;
-    }
-
-    int ch;
-    while ((ch = fgetc(fp)) != EOF) {
-        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') {
-            fclose(fp);
-            fprintf(stderr, "Event sequence memiliki baris tambahan; antrean ditahan.\n");
-            return -1;
-        }
-    }
-    if (ferror(fp)) {
-        fclose(fp);
-        fprintf(stderr, "Gagal membaca event sequence; antrean ditahan.\n");
+        fprintf(stderr, "Event sequence memiliki data tambahan atau gagal dibaca; antrean ditahan.\\n");
         return -1;
     }
     fclose(fp);
