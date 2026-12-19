@@ -394,7 +394,8 @@ static int save_state(const PaymentState *s)
     if (len < 0 || (size_t)len >= sizeof(data))
         return -1;
 
-    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    /* Refuse stale files and symlinks; never truncate an unexpected path. */
+    int fd = open(temp, O_WRONLY | O_CREAT | O_EXCL, 0600);
 
     if (fd < 0)
         return -1;
