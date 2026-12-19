@@ -42,6 +42,15 @@ atomic_copy() {
 }
 
 [ "$(id -u)" = "0" ] || { echo "ERROR: jalankan sebagai root."; exit 1; }
+# Do not let package setup follow a redirected persistent config directory.
+if [ -L /etc/coinpulse ]; then
+    echo "ERROR: /etc/coinpulse adalah symlink; instalasi dibatalkan." >&2
+    exit 1
+fi
+if [ -e /etc/coinpulse ] && [ ! -d /etc/coinpulse ]; then
+    echo "ERROR: /etc/coinpulse bukan direktori." >&2
+    exit 1
+fi
 for name in koin paymentd socket-test tx_low statusd; do
     [ -x "$BIN_DIR/$name" ] || { echo "ERROR: binary tidak ditemukan/executable: $BIN_DIR/$name"; exit 1; }
 done
