@@ -34,6 +34,9 @@
 #ifndef STATE_LOCK_FILE
 #define STATE_LOCK_FILE COINPULSE_DATA_DIR "/payment-state.lock"
 #endif
+#ifndef STATE_GUARD_FILE
+#define STATE_GUARD_FILE COINPULSE_DATA_DIR "/payment-state.guard"
+#endif
 #ifndef PAYMENTD_READY_LOCK_FILE
 #define PAYMENTD_READY_LOCK_FILE "/var/run/paymentd-ready.lock"
 #endif
