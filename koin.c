@@ -323,6 +323,11 @@ static int simpan_sequence(const Config *c, long long id)
         return -1;
     }
 
+    if (coinpulse_sync_parent(c->seq_file) < 0) {
+        perror("Gagal menyinkronkan direktori sequence");
+        return -1;
+    }
+
     return 0;
 }
 
@@ -468,8 +473,11 @@ static int catat_event(const Config *c,
     if (close(fd) != 0)
         ok = -1;
 
+    if (ok == 0 && coinpulse_sync_parent(c->event_file) < 0)
+        ok = -1;
+
     if (ok != 0) {
-        perror("Gagal menulis event");
+        perror("Gagal menulis event atau menyinkronkan direktori");
         goto gagal;
     }
 
