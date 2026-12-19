@@ -94,6 +94,8 @@ int main(void)
     CHECK(symlink("json-temp-target", json_temp) == 0,
           "prepare symlink at the predictable status JSON temporary path");
     simpan_json(&cfg);
+    CHECK(access(json_temp, F_OK) == 0,
+          "status JSON writer preserves the unexpected temporary symlink");
     FILE *json_target_fp = fopen(json_target, "r");
     char json_target_value[32] = {0};
     int json_target_ok = json_target_fp &&
