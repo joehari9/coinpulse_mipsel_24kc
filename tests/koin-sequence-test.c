@@ -222,6 +222,74 @@ static void test_durable_event_intent_conflict_cases(Config *cfg)
     unlink("test-runtime/intent-target");
 }
 
+
+static void test_durable_event_intent_post_append(Config *cfg)
+{
+    const char *active_event =
+        "{\"id\":3,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n";
+    const char *pending_event =
+        "{\"id\":4,\"time\":1700000000,\"nominal\":1000,\"pulsa\":2}\n";
+    const char *reserved_event =
+        "{\"id\":5,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n";
+    char line[256] = {0};
+    FILE *fp;
+
+    /* Crash after durable append but before intent unlink: do not append twice. */
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file); unlink(cfg->intent_temp_file);
+    write_sequence(cfg->seq_file, "3\n");
+    write_sequence(cfg->intent_file, active_event);
+    write_sequence(cfg->event_file, active_event);
+    CHECK(recover_event_intent_locked(cfg) == 0,
+          "existing active event reconciles after post-append interruption");
+    fp = fopen(cfg->event_file, "r");
+    int active_once = fp && fgets(line, sizeof(line), fp) &&
+                      strcmp(line, active_event) == 0 &&
+                      fgets(line, sizeof(line), fp) == NULL;
+    if (fp) fclose(fp);
+    CHECK(active_once,
+          "post-append recovery does not duplicate an already durable active event");
+    CHECK(access(cfg->intent_file, F_OK) < 0,
+          "post-append recovery clears intent only after finding the event");
+
+    /* Event may already have been rotated into pending before the crash. */
+    memset(line, 0, sizeof(line));
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file);
+    write_sequence(cfg->seq_file, "4\n");
+    write_sequence(cfg->intent_file, pending_event);
+    write_sequence(cfg->pending_file, pending_event);
+    CHECK(recover_event_intent_locked(cfg) == 0,
+          "event already in pending reconciles without replay");
+    fp = fopen(cfg->pending_file, "r");
+    int pending_once = fp && fgets(line, sizeof(line), fp) &&
+                       strcmp(line, pending_event) == 0 &&
+                       fgets(line, sizeof(line), fp) == NULL;
+    if (fp) fclose(fp);
+    CHECK(pending_once,
+          "pending event remains byte-exact and is not duplicated");
+    CHECK(access(cfg->intent_file, F_OK) < 0,
+          "pending-event recovery clears the durable intent");
+
+    /* Crash after sequence rename but before the event append. */
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file);
+    write_sequence(cfg->seq_file, "5\n");
+    write_sequence(cfg->intent_file, reserved_event);
+    CHECK(recover_event_intent_locked(cfg) == 0,
+          "reserved sequence with missing event is replayed from intent");
+    fp = fopen(cfg->event_file, "r");
+    int reserved_once = fp && fgets(line, sizeof(line), fp) &&
+                        strcmp(line, reserved_event) == 0 &&
+                        fgets(line, sizeof(line), fp) == NULL;
+    if (fp) fclose(fp);
+    CHECK(reserved_once,
+          "reserved-ID recovery writes exactly one canonical event");
+
+    unlink(cfg->event_file); unlink(cfg->pending_file);
+    unlink(cfg->intent_file); unlink(cfg->intent_temp_file);
+}
+
 int main(void)
 {
     mkdir("test-runtime", 0700);
@@ -240,6 +308,7 @@ int main(void)
 
     test_durable_event_intent_recovery(&cfg);
     test_durable_event_intent_conflict_cases(&cfg);
+    test_durable_event_intent_post_append(&cfg);
 
     expect_sequence(&cfg, "123\n", 0, 123,
                     "single valid event ID is accepted");
