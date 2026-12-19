@@ -270,7 +270,7 @@ static void test_queue_rotation_recovery_after_rename(void)
           "prepare active session for queue rotation recovery");
 
     snprintf(event, sizeof(event),
-             "{\\"id\\":1,\\"time\\":%lld,\\"nominal\\":500,\\"pulsa\\":1}\\n",
+             "{\"id\":1,\"time\":%lld,\"nominal\":500,\"pulsa\":1}\n",
              now);
     write_text(EVENT_FILE, event);
     write_text(SEQ_FILE, "1\\n");
