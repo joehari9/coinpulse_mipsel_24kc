@@ -118,6 +118,23 @@ static int setup_socket(void);
 
 static volatile sig_atomic_t running = 1;
 static int coin_window_duration = 0;
+static int ready_lock_fd = -1;
+
+/* Acquired only after recovery and the control socket are both ready. */
+static int acquire_ready_lock(void)
+{
+    int fd = open(PAYMENTD_READY_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    return fd;
+}
+
 
 /*
  * Keep a process-wide singleton lock for the entire paymentd lifetime.
@@ -2873,6 +2890,18 @@ int main(void)
         return 1;
     }
 
+    ready_lock_fd = acquire_ready_lock();
+    if (ready_lock_fd < 0) {
+        fprintf(stderr,
+                "Paymentd: gagal menandai readiness; TX_LOW dihentikan.\\n");
+        if (tx_low_stop_checked("readiness lock failure") < 0)
+            fprintf(stderr,
+                    "CRITICAL: TX_LOW belum terkonfirmasi STOP.\\n");
+        close(socket_fd);
+        unlink(SOCKET_FILE);
+        return 1;
+    }
+
     printf("Sistem siap memproses antrean.\n");
     fflush(stdout);
 
@@ -2905,6 +2934,10 @@ int main(void)
         return 1;
     }
 
+    if (ready_lock_fd >= 0) {
+        close(ready_lock_fd);
+        ready_lock_fd = -1;
+    }
     printf("Paymentd berhenti.\n");
     close(daemon_lockfd);
     return 0;
