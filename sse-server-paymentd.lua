@@ -4,7 +4,7 @@ io.stdout:setvbuf("no")
 
 local HOST = "10.10.10.1"
 local PORT = 8080
-local PAYMENTD_SOCKET = "/tmp/paymentd.sock"
+local STATUSD_SOCKET = "/tmp/paymentd.sock"
 
 local clients = {}
 local server, err = socket.bind(HOST, PORT)
@@ -34,9 +34,9 @@ local function queue(c, data)
     return true
 end
 
--- Membaca STATUS langsung dari paymentd.
+-- Membaca STATUS melalui socket read-only statusd.
 -- Tidak menjalankan START, COMMIT, ACK, atau CANCEL.
-local function read_paymentd()
+local function read_statusd()
     local c, err = unix()
 
     if not c then
@@ -45,7 +45,7 @@ local function read_paymentd()
 
     c:settimeout(1)
 
-    local ok, ce = c:connect(PAYMENTD_SOCKET)
+    local ok, ce = c:connect(STATUSD_SOCKET)
     if not ok then
         c:close()
         return nil, ce
@@ -110,7 +110,7 @@ local function process_headers(c)
             "X-Accel-Buffering: no\r\n\r\n"
         )
 
-        local data = read_paymentd()
+        local data = read_statusd()
         if data then
             c.last_signature = signature(data)
             send_status(c)
@@ -255,14 +255,14 @@ while true do
 
     if count > 0 then
         if not polling_active then
-            print("POLLING PAYMENTD AKTIF")
+            print("POLLING STATUSD AKTIF")
             polling_active = true
         end
 
         if now >= next_poll then
             next_poll = now + 0.5
 
-            local data, err = read_paymentd()
+            local data, err = read_statusd()
 
             if data then
                 local sig = signature(data)
@@ -288,7 +288,7 @@ while true do
         end
     else
         if polling_active then
-            print("POLLING PAYMENTD BERHENTI")
+            print("POLLING STATUSD BERHENTI")
             polling_active = false
         end
 
