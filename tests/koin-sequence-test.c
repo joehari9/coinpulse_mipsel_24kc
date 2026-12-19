@@ -65,6 +65,24 @@ int main(void)
     expect_sequence(&cfg, "", -1, 0,
                     "empty sequence file is rejected");
 
+    char temp_path[256];
+    char target_path[] = "test-runtime/sequence-temp-target";
+    snprintf(temp_path, sizeof(temp_path), "%s.tmp", cfg.seq_file);
+    write_sequence(target_path, "KEEP\\n");
+    CHECK(symlink("sequence-temp-target", temp_path) == 0,
+          "prepare symlink at the predictable sequence temporary path");
+    CHECK(simpan_sequence(&cfg, 124) < 0,
+          "sequence writer refuses a pre-existing temporary symlink");
+    FILE *target = fopen(target_path, "r");
+    char target_value[32] = {0};
+    int target_ok = target && fgets(target_value, sizeof(target_value), target) != NULL;
+    if (target) fclose(target);
+    CHECK(target_ok && strcmp(target_value, "KEEP\\n") == 0,
+          "sequence writer does not truncate the symlink target");
+    CHECK(unlink(temp_path) == 0,
+          "remove isolated sequence temporary symlink after test");
+    unlink(target_path);
+
     unlink(cfg.seq_file);
     long long id = -99;
     int result = baca_sequence(&cfg, &id);
