@@ -207,7 +207,7 @@
     function startEvents() {
         if (eventSource || typeof window.EventSource === "undefined") return;
         eventSource = new EventSource(
-            "http://" + window.location.hostname + ":8080/events"
+            "http://10.10.10.1:8080/events"
         );
         eventSource.addEventListener("status", function () {
             if (window.koinPaymentInProgress) return;
