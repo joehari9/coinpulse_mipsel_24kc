@@ -68,8 +68,8 @@ int main(void)
     unlink(cfg.seq_file);
     long long id = -99;
     int result = baca_sequence(&cfg, &id);
-    CHECK(result == 0 && id == 0,
-          "missing sequence file starts at zero");
+    CHECK(result < 0,
+          "missing sequence file fails closed instead of reusing event ID zero");
 
     unlink(cfg.seq_file);
     if (failures) {
