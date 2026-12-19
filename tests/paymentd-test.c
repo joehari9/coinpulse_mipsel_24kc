@@ -929,8 +929,11 @@ static void test_daemon_single_instance_lock(void)
 
 int main(void)
 {
+    reset_runtime();
     test_guard_blocks_worker_activation();
+    reset_runtime();
     test_uncertain_state_sync_keeps_worker_blocked();
+    reset_runtime();
     test_shutdown_signal_interrupts_accept();
     reset_runtime();
     test_paymentd_readiness_lock_lifecycle();
