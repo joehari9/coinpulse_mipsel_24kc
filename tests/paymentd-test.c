@@ -416,7 +416,7 @@ static void test_sequence_cannot_trail_state(void)
     CHECK(save_state(&state) == 0,
           "prepare state with a previously processed event ID");
     write_event(6, now, 500);
-    write_text(SEQ_FILE, "4\\n");
+    write_text(SEQ_FILE, "4\n");
 
     CHECK(process_pending() < 0,
           "sequence lower than last_event_id blocks pending processing");
