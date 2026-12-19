@@ -87,6 +87,38 @@ for marker in OPEN____ BLOCKED_; do
 done
 pass "existing OPEN and BLOCKED guards are preserved without rewriting transaction data"
 
+# Existing installations are hardened to root-only metadata after validation.
+D="$TMP/permissions/data"
+make_existing "$D"
+printf 'OPEN____' > "$D/payment-state.guard"
+chmod 0644 "$D/payment-state.guard" "$D/payment-session.json" "$D/coin-events.pending"
+chmod 0755 "$D"
+run_ok "$D"
+[ "$(sudo stat -c '%a:%U:%G' "$D")" = '700:root:root' ]
+for protected in .provisioned payment-session.json coin-event-seq coin-events.log coin-events.pending coin-events.bad coin-events.lock payment-state.lock payment-state.guard; do
+    [ "$(sudo stat -c '%a:%U:%G' "$D/$protected")" = '600:root:root' ]
+done
+pass "existing transaction directory and present files are hardened to root-only ownership and permissions"
+
+# Optional queue symlinks and unexpected objects are rejected before metadata changes.
+D="$TMP/pending-symlink/data"
+make_existing "$D"
+mv "$D/coin-events.pending" "$TMP/pending-original"
+ln -s "$TMP/pending-original" "$D/coin-events.pending"
+run_fail "$D"
+[ -L "$D/coin-events.pending" ]
+[ "$(sudo stat -c '%a' "$D")" = 755 ]
+pass "optional pending-queue symlink is rejected without following it or changing directory metadata"
+
+D="$TMP/bad-directory/data"
+make_existing "$D"
+rm "$D/coin-events.bad"
+mkdir "$D/coin-events.bad"
+run_fail "$D"
+[ -d "$D/coin-events.bad" ]
+[ "$(sudo stat -c '%a' "$D")" = 755 ]
+pass "unexpected optional bad-queue directory is rejected before metadata changes"
+
 # Unknown bytes and symlink guards must fail without modifying transaction data.
 D="$TMP/malformed/data"
 make_existing "$D"
