@@ -486,11 +486,10 @@ static void test_pending_unlink_directory_fsync_failure_replay(void)
     write_event(1, now, 500);
 
     /*
-     * process_pending performs three directory syncs before removing the
-     * pending name: initial guard reconciliation, save guard reconciliation,
-     * and state-file rename. Fail the fourth sync, after unlink(PENDING_FILE).
+     * The state-file rename sync is the first directory sync; pending unlink
+     * is the second. Fail the second sync, after unlink(PENDING_FILE).
      */
-    test_fail_directory_fsync_after = 4;
+    test_fail_directory_fsync_after = 2;
     CHECK(process_pending() < 0,
           "pending removal reports a parent-directory fsync failure");
     CHECK(!exists(PENDING_FILE),
