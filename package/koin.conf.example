@@ -1,0 +1,22 @@
+# Contoh konfigurasi CoinPulse untuk koin acceptor serial.
+# Salin secara manual ke /etc/coinpulse/koin.conf setelah menyesuaikan PORT.
+# Jangan mengubah tiga path transaksi di bawah; harus sama dengan paymentd.
+
+PORT=/dev/ttyUSB0
+BAUDRATE=1200
+JEDA_MS=400
+
+PULSA_1=500
+PULSA_2=500
+PULSA_3=1000
+PULSA_4=0
+PULSA_5=0
+PULSA_6=0
+
+# Informasi status koin (volatile; bukan sumber antrean transaksi).
+JSON_FILE=/tmp/koin.json
+
+# Penyimpanan transaksi permanen bersama paymentd/statusd.
+EVENT_FILE=/etc/coinpulse/data/coin-events.log
+SEQ_FILE=/etc/coinpulse/data/coin-event-seq
+LOCK_FILE=/etc/coinpulse/data/coin-events.lock
