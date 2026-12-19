@@ -851,6 +851,73 @@ static int parse_event(
     return 0;
 }
 
+/*
+ * Event sequence tidak boleh lebih kecil dari last_event_id yang sudah
+ * tersimpan. Jika lebih kecil, file sequence mungkin dipulihkan dari backup
+ * lama dan ID baru dapat bertabrakan dengan event yang sudah dikreditkan.
+ * Pemanggil memegang event lock dan state lock.
+ */
+static int validate_sequence_floor(unsigned long long last_event_id)
+{
+    FILE *fp = fopen(SEQ_FILE, "r");
+    char line[64];
+    char *end;
+    unsigned long long sequence;
+
+    if (!fp) {
+        fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\\n");
+        return -1;
+    }
+
+    if (!fgets(line, sizeof(line), fp) ||
+        (!strchr(line, '\\n') && !feof(fp))) {
+        fclose(fp);
+        fprintf(stderr, "Event sequence kosong atau terlalu panjang; antrean ditahan.\\n");
+        return -1;
+    }
+
+    errno = 0;
+    sequence = strtoull(line, &end, 10);
+    if (errno == ERANGE || end == line) {
+        fclose(fp);
+        fprintf(stderr, "Event sequence tidak valid; antrean ditahan.\\n");
+        return -1;
+    }
+
+    while (*end == ' ' || *end == '\\t' || *end == '\\r' || *end == '\\n')
+        end++;
+    if (*end != '\\0') {
+        fclose(fp);
+        fprintf(stderr, "Event sequence berisi data tambahan; antrean ditahan.\\n");
+        return -1;
+    }
+
+    int ch;
+    while ((ch = fgetc(fp)) != EOF) {
+        if (ch != ' ' && ch != '\\t' && ch != '\\r' && ch != '\\n') {
+            fclose(fp);
+            fprintf(stderr, "Event sequence memiliki baris tambahan; antrean ditahan.\\n");
+            return -1;
+        }
+    }
+    if (ferror(fp)) {
+        fclose(fp);
+        fprintf(stderr, "Gagal membaca event sequence; antrean ditahan.\\n");
+        return -1;
+    }
+    fclose(fp);
+
+    if (sequence < last_event_id) {
+        fprintf(stderr,
+                "Event sequence (%llu) lebih kecil dari last_event_id (%llu); "
+                "antrean ditahan untuk audit.\\n",
+                sequence, last_event_id);
+        return -1;
+    }
+
+    return 0;
+}
+
 
 /*
  * Rotasi antrean ketika LOCK_FILE sudah dikunci
@@ -1054,6 +1121,12 @@ static int process_pending(void)
 
     if (load_state(&state) < 0) {
         fprintf(stderr, "Gagal membaca state pembayaran!\n");
+        fclose(fp);
+        unlock_payment_state(lockfd);
+        return -1;
+    }
+
+    if (validate_sequence_floor(state.last_event_id) < 0) {
         fclose(fp);
         unlock_payment_state(lockfd);
         return -1;
