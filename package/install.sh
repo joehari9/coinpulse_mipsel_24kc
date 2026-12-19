@@ -93,7 +93,6 @@ mkdir -p /etc/coinpulse
 if [ ! -e /etc/coinpulse/koin.conf.example ]; then
     atomic_copy "$CONFIG_EXAMPLE" /etc/coinpulse/koin.conf.example 0600
 fi
-mkdir -p /root/sse-webroot
 
 echo "Instalasi file selesai."
 echo "Backup: $BACKUP_DIR"

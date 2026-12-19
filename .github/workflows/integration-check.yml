@@ -31,6 +31,12 @@ jobs:
           sh -n theme_wifi_koin.sh
           sh -n package/install.sh
           sh -n package/provision-data.sh
+          if grep -nE '8081|sse-webroot|WEBROOT' init.d/sse-paymentd package/install.sh; then
+            echo "Debug webroot/8081 must not be part of the production SSE service or installer."
+            exit 1
+          fi
+          grep -q 'local HOST = "10.10.10.1"' sse-server-paymentd.lua
+          grep -q 'local PORT = 8080' sse-server-paymentd.lua
           for script in init.d/statusd init.d/sse-paymentd init.d/paymentd; do
             sh -n "$script"
             test -x "$script"
@@ -185,8 +191,9 @@ jobs:
           Contoh konfigurasi koin.conf dipasang sebagai .example, tidak diaktifkan otomatis.
           Pastikan IP/port pada init.d/sse-paymentd sesuai router sebelum aktivasi.
           Paket ini ditujukan untuk router baru dengan konfigurasi SSE 10.10.10.1:8080.
-          Paket tidak menyertakan dependensi Lua/LuaSocket, konfigurasi uhttpd,
-          file webroot khusus, atau konfigurasi openNDS.
+          Paket tidak menyertakan dependensi Lua/LuaSocket atau konfigurasi openNDS.
+          Halaman WiFi Koin tetap disajikan oleh web server portal yang sudah ada;
+          layanan SSE hanya membuka kanal notifikasi pada 10.10.10.1:8080.
           EOF
           tar -czf dist/hotspot-koin-mini-mipsel-24kc.tar.gz -C dist hotspot-koin-mini
           tar -tzf dist/hotspot-koin-mini-mipsel-24kc.tar.gz
