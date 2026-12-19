@@ -49,6 +49,14 @@ jobs:
             echo "Shell syntax and executable mode OK: $script"
           done
 
+      - name: Run isolated provisioning upgrade tests
+        run: |
+          set -eu
+          sh -n tests/provision-data-test.sh
+          sudo apt-get update
+          sudo apt-get install -y jq
+          sh tests/provision-data-test.sh
+
       - name: Run isolated paymentd tests
         run: |
           set -eu
