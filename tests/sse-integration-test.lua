@@ -169,12 +169,25 @@ local ok, failure = pcall(function()
     assert(recovered:find("event: status", 1, true),
         "statusd recovery produced an unexpected frame")
 
+    client:shutdown("both")
     client:close()
     client = nil
-    socket.sleep(0.45)
-    local stopped_at = count()
-    socket.sleep(0.45)
-    assert(count() == stopped_at,
+
+    -- Allow one already-running STATUS request to finish, then require a
+    -- sustained quiet window longer than several normal poll intervals.
+    local last_count = count()
+    local stable_since = socket.gettime()
+    local stop_deadline = stable_since + 2.5
+    while socket.gettime() < stop_deadline
+        and socket.gettime() - stable_since < 0.65 do
+        socket.sleep(0.1)
+        local current_count = count()
+        if current_count ~= last_count then
+            last_count = current_count
+            stable_since = socket.gettime()
+        end
+    end
+    assert(socket.gettime() - stable_since >= 0.65,
         "statusd polling continued after the last SSE client disconnected")
 
     client = connect_sse()
