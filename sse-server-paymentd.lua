@@ -118,11 +118,8 @@ local function process_headers(c)
             "X-Accel-Buffering: no\r\n\r\n"
         )
 
-        local data = read_statusd()
-        if data then
-            c.last_signature = signature(data)
-            send_status(c)
-        end
+        -- Snapshot awal diambil oleh polling bersama di loop utama.
+        -- Hindari satu koneksi statusd sinkron untuk setiap klien baru.
 
         print("CLIENT SSE TERHUBUNG")
 
