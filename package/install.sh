@@ -9,6 +9,7 @@ BIN_DIR="$PACKAGE_ROOT/usr/bin"
 INIT_DIR="$PACKAGE_ROOT/etc/init.d"
 ROOT_DIR="$PACKAGE_ROOT/root"
 PROVISION_SCRIPT="$PACKAGE_ROOT/provision-data.sh"
+CONFIG_EXAMPLE="$PACKAGE_ROOT/koin.conf.example"
 
 # Replace each destination atomically so a running daemon never sees
 # its executable truncated by a direct cp into the live path.
@@ -43,6 +44,7 @@ for name in statusd sse-paymentd paymentd; do
 done
 [ -r "$ROOT_DIR/sse-server-paymentd.lua" ] || { echo "ERROR: SSE Lua script tidak ditemukan."; exit 1; }
 [ -r "$PROVISION_SCRIPT" ] || { echo "ERROR: provisioning script tidak ditemukan."; exit 1; }
+[ -r "$CONFIG_EXAMPLE" ] || { echo "ERROR: contoh konfigurasi koin.conf tidak ditemukan."; exit 1; }
 
 mkdir -p "$BACKUP_DIR"
 for name in koin paymentd socket-test tx_low statusd; do
@@ -53,6 +55,7 @@ for name in statusd sse-paymentd paymentd; do
 done
 if [ -e /root/sse-server-paymentd.lua ]; then cp -p /root/sse-server-paymentd.lua "$BACKUP_DIR/sse-server-paymentd.lua"; fi
 if [ -e /root/provision-coinpulse-data.sh ]; then cp -p /root/provision-coinpulse-data.sh "$BACKUP_DIR/provision-coinpulse-data.sh"; fi
+if [ -e /etc/coinpulse/koin.conf.example ]; then cp -p /etc/coinpulse/koin.conf.example "$BACKUP_DIR/koin.conf.example"; fi
 
 for name in koin paymentd socket-test tx_low statusd; do
     atomic_copy "$BIN_DIR/$name" "/usr/bin/$name" 0755
@@ -62,10 +65,16 @@ for name in statusd sse-paymentd paymentd; do
 done
 atomic_copy "$ROOT_DIR/sse-server-paymentd.lua" /root/sse-server-paymentd.lua 0644
 atomic_copy "$PROVISION_SCRIPT" /root/provision-coinpulse-data.sh 0755
+mkdir -p /etc/coinpulse
+if [ ! -e /etc/coinpulse/koin.conf.example ]; then
+    atomic_copy "$CONFIG_EXAMPLE" /etc/coinpulse/koin.conf.example 0600
+fi
 mkdir -p /root/sse-webroot
 
 echo "Instalasi file selesai."
 echo "Backup: $BACKUP_DIR"
 echo "Layanan TIDAK di-enable dan TIDAK dijalankan."
+echo "Contoh konfigurasi: /etc/coinpulse/koin.conf.example (tidak diaktifkan otomatis)."
+echo "Buat /etc/coinpulse/koin.conf secara manual setelah menyesuaikan PORT."
 echo "Provisioning data bersifat manual: sh /root/provision-coinpulse-data.sh"
 echo "Periksa alamat IP/port pada init.d/sse-paymentd sebelum aktivasi."
