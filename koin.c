@@ -229,7 +229,7 @@ static int load_config(Config *c)
         if (c->nominal[i] != 0 &&
             (c->nominal[i] < 500 || c->nominal[i] % 500 != 0)) {
             fprintf(stderr,
-                    "PULSA_%d harus 0 atau kelipatan Rp500\\n", i + 1);
+                    "PULSA_%d harus 0 atau kelipatan Rp500\n", i + 1);
             return -1;
         }
     }
@@ -612,10 +612,24 @@ static int read_intent_record(const char *path, char *record, size_t cap,
 static int intent_record_count(const char *path, const char *record,
                                unsigned long long wanted_id, int *count)
 {
-    FILE *fp = fopen(path, "r");
+    struct stat st;
+    int fd;
+    FILE *fp;
     char line[256];
-    if (!fp)
+    if (lstat(path, &st) < 0)
         return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
+        return -1;
+    fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        return -1;
+    }
     while (fgets(line, sizeof(line), fp)) {
         unsigned long long id = 0;
         if (sscanf(line, "{\"id\":%llu,", &id) == 1 &&
@@ -686,14 +700,14 @@ static int recover_event_intent_locked(const Config *c)
     if (temp_state < 0 || intent_state < 0)
         return -1;
     if (temp_state && intent_state) {
-        fprintf(stderr, "Intent dan temp sama-sama ada; audit manual.\\n");
+        fprintf(stderr, "Intent dan temp sama-sama ada; audit manual.\n");
         errno = EEXIST;
         return -1;
     }
     if (temp_state) {
         if (read_intent_record(c->intent_temp_file, record,
                                sizeof(record), &id) < 0) {
-            fprintf(stderr, "Intent temp parsial/rusak; dipertahankan.\\n");
+            fprintf(stderr, "Intent temp parsial/rusak; dipertahankan.\n");
             return -1;
         }
         if (rename(c->intent_temp_file, c->intent_file) < 0 ||
@@ -709,15 +723,26 @@ static int recover_event_intent_locked(const Config *c)
     if (baca_sequence(c, &sequence) < 0)
         return -1;
     if (sequence != (long long)id && sequence != (long long)id - 1) {
-        fprintf(stderr, "Sequence tidak cocok dengan intent; audit manual.\\n");
+        fprintf(stderr, "Sequence tidak cocok dengan intent; audit manual.\n");
         errno = EINVAL;
         return -1;
     }
 
+    /* Repair/quarantine a torn active-log tail before exact-record matching. */
+    int event_fd = open(c->event_file,
+                        O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    if (event_fd < 0)
+        return -1;
+    int tail_result = recover_event_tail(event_fd, c->bad_file);
+    if (close(event_fd) < 0)
+        tail_result = -1;
+    if (tail_result < 0)
+        return -1;
+
     if (intent_record_count(c->event_file, record, id, &count) < 0 ||
         intent_record_count(c->pending_file, record, id, &count) < 0 ||
         count > 1) {
-        fprintf(stderr, "Event intent konflik/duplikat; queue ditahan.\\n");
+        fprintf(stderr, "Event intent konflik/duplikat; queue ditahan.\n");
         errno = EEXIST;
         return -1;
     }
@@ -732,7 +757,7 @@ static int recover_event_intent_locked(const Config *c)
             count != 1)
             return -1;
     } else if (sequence < (long long)id) {
-        fprintf(stderr, "Sequence tertinggal dari event; audit manual.\\n");
+        fprintf(stderr, "Sequence tertinggal dari event; audit manual.\n");
         errno = EINVAL;
         return -1;
     }
@@ -740,7 +765,7 @@ static int recover_event_intent_locked(const Config *c)
     if (unlink(c->intent_file) < 0 ||
         coinpulse_sync_parent(c->intent_file) < 0)
         return -1;
-    fprintf(stderr, "Intent event %llu direkonsiliasi.\\n", id);
+    fprintf(stderr, "Intent event %llu direkonsiliasi.\n", id);
     return 0;
 }
 
@@ -970,7 +995,7 @@ int main(void)
         return 1;
 
     if (recover_event_intent_startup(&cfg) < 0) {
-        fprintf(stderr, "Startup dihentikan: intent event perlu pemulihan/audit.\\n");
+        fprintf(stderr, "Startup dihentikan: intent event perlu pemulihan/audit.\n");
         return 1;
     }
 
@@ -1076,8 +1101,10 @@ int main(void)
 
                 } else {
                     fprintf(stderr,
-                        "GAGAL MENCATAT KOIN Rp%lld!\n",
+                        "FATAL: gagal mencatat koin Rp%lld; pulsa tidak di-reset dan proses dihentikan untuk pemulihan.\n",
                         nominal);
+                    close(fd);
+                    return 1;
                 }
 
             } else {
