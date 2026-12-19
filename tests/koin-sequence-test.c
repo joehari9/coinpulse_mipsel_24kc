@@ -46,8 +46,68 @@ static void expect_sequence(Config *cfg, const char *content,
           (expected_result != 0 || id == expected_id), message);
 }
 
+static void test_event_tail_recovery(void)
+{
+    const char *event_path = "test-runtime/events.log";
+    const char *bad_path = "test-runtime/events.bad";
+    const char *valid = "{\"id\":7,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}";
+    char buffer[512] = {0};
+    int fd;
+
+    unlink(event_path);
+    unlink(bad_path);
+    write_sequence(event_path, valid);
+    fd = open(event_path, O_RDWR | O_APPEND);
+    CHECK(fd >= 0, "open event log with a complete record missing its newline");
+    if (fd >= 0) {
+        CHECK(recover_event_tail(fd, bad_path) == 0,
+              "complete final event without newline is completed, not discarded");
+        close(fd);
+    }
+    FILE *fp = fopen(event_path, "r");
+    int complete_ok = fp && fgets(buffer, sizeof(buffer), fp) &&
+                      strcmp(buffer, "{\"id\":7,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n") == 0;
+    if (fp) fclose(fp);
+    CHECK(complete_ok, "recovered complete event remains a valid newline-terminated record");
+    CHECK(access(bad_path, F_OK) < 0,
+          "complete event recovery does not quarantine valid credit data");
+
+    memset(buffer, 0, sizeof(buffer));
+    unlink(event_path);
+    unlink(bad_path);
+    write_sequence(event_path,
+                   "{\"id\":7,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n"
+                   "{\"id\":8,\"time\":1700000000,\"nominal\":");
+    fd = open(event_path, O_RDWR | O_APPEND);
+    CHECK(fd >= 0, "open event log with a torn final JSON append");
+    if (fd >= 0) {
+        CHECK(recover_event_tail(fd, bad_path) == 0,
+              "incomplete final event is quarantined before another append");
+        close(fd);
+    }
+    fp = fopen(event_path, "r");
+    int preserved_ok = fp && fgets(buffer, sizeof(buffer), fp) &&
+        strcmp(buffer, "{\"id\":7,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n") == 0 &&
+        fgets(buffer, sizeof(buffer), fp) == NULL;
+    if (fp) fclose(fp);
+    CHECK(preserved_ok, "all complete prior events remain intact after tail recovery");
+
+    memset(buffer, 0, sizeof(buffer));
+    fp = fopen(bad_path, "r");
+    int quarantine_ok = fp && fgets(buffer, sizeof(buffer), fp) &&
+        strcmp(buffer, "{\"id\":8,\"time\":1700000000,\"nominal\":\n") == 0;
+    if (fp) fclose(fp);
+    CHECK(quarantine_ok, "torn event bytes are preserved in the bad-event quarantine");
+
+    unlink(event_path);
+    unlink(bad_path);
+}
+
 int main(void)
 {
+    mkdir("test-runtime", 0700);
+    test_event_tail_recovery();
+
     Config cfg;
     config_default(&cfg);
     snprintf(cfg.seq_file, sizeof(cfg.seq_file),
