@@ -76,7 +76,12 @@ end
 local function signature(data)
     -- Kolom readiness bukan perubahan transaksi; abaikan agar SSE
     -- hanya memberi notifikasi saat snapshot pembayaran berubah.
-    local normalized, count = data:gsub(',"ready":%a+}%s*
+    local normalized, count = data:gsub(',"ready":%a+}', '}')
+    if count == 1 then
+        return normalized
+    end
+    return data
+end
 
 -- SSE hanya memberi tahu bahwa status berubah.
 -- Detail saldo dan identitas hanya diambil melalui AJAX STATUS yang tervalidasi.
