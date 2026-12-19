@@ -417,6 +417,9 @@ static int save_state(const PaymentState *s)
         return -1;
     }
 
+    if (coinpulse_sync_parent(STATE_FILE) < 0)
+        return -1;
+
     return 0;
 }
 
@@ -882,6 +885,9 @@ static int rotate_queue_locked(void)
     if (rename(EVENT_FILE, PENDING_FILE) < 0)
         return -1;
 
+    if (coinpulse_sync_parent(PENDING_FILE) < 0)
+        return -1;
+
     /*
      * Buat file event baru.
      * Pending tetap dipertahankan jika gagal.
@@ -892,6 +898,9 @@ static int rotate_queue_locked(void)
         return -1;
 
     if (close(fd) < 0)
+        return -1;
+
+    if (coinpulse_sync_parent(EVENT_FILE) < 0)
         return -1;
 
     return 1;
@@ -1135,6 +1144,10 @@ static int process_pending(void)
                 if (close(badfd) < 0)
                     bad_result = -1;
 
+                if (bad_result == 0 &&
+                    coinpulse_sync_parent(BAD_FILE) < 0)
+                    bad_result = -1;
+
                 if (bad_result < 0) {
                     perror("Menyimpan event karantina");
                     result = -1;
@@ -1298,6 +1311,9 @@ static int process_pending(void)
     if (result == 0) {
         if (unlink(PENDING_FILE) < 0 && errno != ENOENT) {
             perror("Menghapus pending");
+            result = -1;
+        } else if (coinpulse_sync_parent(PENDING_FILE) < 0) {
+            perror("Menyinkronkan penghapusan pending");
             result = -1;
         }
     }
