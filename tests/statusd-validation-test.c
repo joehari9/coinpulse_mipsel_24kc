@@ -108,6 +108,27 @@ static void test_live_socket_is_preserved(void)
     unlink(SOCKET_FILE);
 }
 
+static void test_non_socket_path_is_preserved(void)
+{
+    FILE *fp = fopen(SOCKET_FILE, "w");
+    CHECK(fp != NULL, "create a regular-file collision at the socket path");
+    if (!fp)
+        return;
+    fputs("DO NOT DELETE\\n", fp);
+    fclose(fp);
+
+    CHECK(setup_socket() < 0,
+          "statusd refuses a regular file at the socket path");
+    fp = fopen(SOCKET_FILE, "r");
+    char value[32] = {0};
+    int intact = fp && fgets(value, sizeof(value), fp) != NULL;
+    if (fp)
+        fclose(fp);
+    CHECK(intact && strcmp(value, "DO NOT DELETE\\n") == 0,
+          "statusd preserves a non-socket path instead of unlinking it");
+    unlink(SOCKET_FILE);
+}
+
 int main(void)
 {
     PaymentState s;
@@ -115,6 +136,7 @@ int main(void)
     test_statusd_single_instance_lock();
     test_stale_socket_recovery();
     test_live_socket_is_preserved();
+    test_non_socket_path_is_preserved();
     unlink(SOCKET_FILE);
     unlink(DAEMON_LOCK_FILE);
     unlink(STATE_FILE);
