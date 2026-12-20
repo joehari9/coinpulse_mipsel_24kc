@@ -405,7 +405,7 @@ static void test_state_file_symlink_is_not_followed(void)
 
     remove_if_present(STATE_FILE);
     remove_if_present(target);
-    write_text(target, "KEEP\\n");
+    write_text(target, "KEEP\n");
     CHECK(symlink("state-file-target", STATE_FILE) == 0,
           "prepare symlink at the payment state path");
     CHECK(load_state(&loaded) < 0,
@@ -778,7 +778,7 @@ static void test_sequence_symlink_is_rejected(void)
     const char *target = "test-runtime/sequence-target";
     remove_if_present(SEQ_FILE);
     remove_if_present(target);
-    write_text(target, "0\\n");
+    write_text(target, "0\n");
     CHECK(symlink("sequence-target", SEQ_FILE) == 0,
           "prepare sequence symlink fixture");
     CHECK(validate_sequence_floor(0, NULL) < 0,
@@ -798,7 +798,7 @@ static void test_quarantine_symlink_is_rejected(void)
     CHECK(symlink("bad-target", BAD_FILE) == 0,
           "prepare quarantine symlink fixture");
     snprintf(tail, sizeof(tail),
-             "{\\\"id\\\":4,\\\"time\\\":%lld,\\\"nominal\\\":500",
+             "{\"id\":4,\"time\":%lld,\"nominal\":500",
              now);
     write_text(PENDING_FILE, tail);
     CHECK(process_pending() < 0,
