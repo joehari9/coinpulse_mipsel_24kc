@@ -29,7 +29,7 @@ calculation, idle-timeout settings, or the global session timeout.
 ## Files
 
 - `auth-restore-session-rounding.patch`: proposed source patch.
-- `../tests/opennds-auth-restore-test.sh`: isolated POSIX shell boundary test.
+- `../../tests/opennds-auth-restore-test.sh`: isolated POSIX shell boundary test.
 
 ## Validation scope
 
