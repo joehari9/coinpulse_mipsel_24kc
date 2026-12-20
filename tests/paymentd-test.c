@@ -1109,6 +1109,44 @@ static void test_repeated_start_does_not_extend_coin_window(void)
           "resumed TX_LOW uses only the remaining deadline, not a fresh window");
 }
 
+static void test_health_check_fails_closed_on_state_errors(void)
+{
+    PaymentState state = active_fixture();
+    const char *lock_target = "test-runtime/state-lock-target";
+    const char *state_target = "test-runtime/state-file-target";
+
+    CHECK(save_state(&state) == 0,
+          "prepare active state for fail-closed health-check tests");
+
+    write_text(lock_target, "LOCK TARGET\\n");
+    remove_if_present(STATE_LOCK_FILE);
+    CHECK(symlink(lock_target, STATE_LOCK_FILE) == 0,
+          "prepare state-lock symlink to force lock acquisition failure");
+    test_worker_ready = 1;
+    CHECK(ensure_active_tx_low() < 0,
+          "health check rejects an unsafe state-lock path");
+    CHECK(!test_worker_ready,
+          "health check stops TX_LOW when state lock cannot be acquired");
+    CHECK(!tx_low_reconciled_valid,
+          "failed state-lock validation invalidates the reconciliation marker");
+    remove_if_present(STATE_LOCK_FILE);
+    remove_if_present(lock_target);
+
+    write_text(state_target, "not a payment state\\n");
+    remove_if_present(STATE_FILE);
+    CHECK(symlink(state_target, STATE_FILE) == 0,
+          "prepare state-file symlink to force state loading failure");
+    test_worker_ready = 1;
+    CHECK(ensure_active_tx_low() < 0,
+          "health check rejects an unsafe payment-state file");
+    CHECK(!test_worker_ready,
+          "health check stops TX_LOW when payment state cannot be loaded");
+    CHECK(!tx_low_reconciled_valid,
+          "state-load failure invalidates the reconciliation marker");
+    remove_if_present(STATE_FILE);
+    remove_if_present(state_target);
+}
+
 static void test_periodic_worker_health_recovery(void)
 {
     PaymentState state = active_fixture();
@@ -1357,6 +1395,9 @@ int main(void)
 
     reset_runtime();
     test_repeated_start_does_not_extend_coin_window();
+
+    reset_runtime();
+    test_health_check_fails_closed_on_state_errors();
 
     reset_runtime();
     test_periodic_worker_health_recovery();
