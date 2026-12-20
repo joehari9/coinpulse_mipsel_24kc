@@ -59,6 +59,12 @@ local function connect_sse()
         assert(#header < 4096, "oversized HTTP header")
     end
     assert(header:find("200 OK", 1, true), "SSE endpoint did not return 200")
+    assert(header:find("Content-Type: text/event-stream", 1, true),
+        "SSE response has the wrong content type")
+    assert(header:find("Access-Control-Allow-Origin: *", 1, true),
+        "cross-origin EventSource access is not allowed")
+    assert(header:find("Cache-Control: no-cache", 1, true),
+        "SSE response must not be cached")
     return c
 end
 
