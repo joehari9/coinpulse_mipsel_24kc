@@ -96,10 +96,14 @@ const document = {
     }
 };
 
+const windowListeners = {};
 const window = {
     EventSource: FakeEventSource,
     setInterval: function () { return 1; },
     clearInterval: function () {},
+    addEventListener: function (name, callback) {
+        windowListeners[name] = callback;
+    },
     koinPaymentInProgress: false,
     koinSessionActive: false
 };
@@ -162,7 +166,30 @@ async function finish() {
     assert.equal(maxActiveFetches, 1,
         "reconnect notification created overlapping STATUS requests");
 
-    console.log("PASS: initial STATUS, SSE burst coalescing, no overlapping AJAX STATUS, and status refresh after simulated reconnect");
+    const pageEventSource = eventSource;
+    assert.equal(typeof windowListeners.pagehide, "function",
+        "pagehide cleanup handler was not registered");
+    assert.equal(typeof windowListeners.pageshow, "function",
+        "pageshow restore handler was not registered");
+    windowListeners.pagehide();
+    assert.equal(pageEventSource.closed, true,
+        "pagehide should close the active SSE connection");
+
+    const callsBeforeRestore = fetchCalls;
+    windowListeners.pageshow({ persisted: true });
+    assert.notEqual(eventSource, pageEventSource,
+        "BFCache restore should create a fresh EventSource");
+    assert.equal(eventSource.closed, false,
+        "restored EventSource should remain open");
+    for (let i = 0; i < 8; i += 1) {
+        await new Promise(function (resolve) { setImmediate(resolve); });
+    }
+    assert.equal(fetchCalls, callsBeforeRestore + 1,
+        "BFCache restore should refresh STATUS exactly once");
+    assert.equal(maxActiveFetches, 1,
+        "BFCache restore created overlapping STATUS requests");
+
+    console.log("PASS: initial STATUS, SSE burst coalescing, reconnect refresh, pagehide cleanup, and BFCache restore");
 }
 
 finish().catch(function (error) {
