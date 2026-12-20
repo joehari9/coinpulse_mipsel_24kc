@@ -123,9 +123,14 @@ landing_page() {
 
     if [ "$ndsstatus" = "authenticated" ]; then
         if [ "$PAYMENT_COMMITTED" = "1" ]; then
-            payment_ack || true
+            if payment_ack; then
+                show_redirect_loader "Internet berhasil diaktifkan" "Pembayaran berhasil dikonfirmasi. Menyiapkan koneksi internet..."
+            else
+                show_redirect_loader "Internet berhasil diaktifkan" "Autentikasi berhasil. Konfirmasi pembayaran masih menunggu penyelesaian."
+            fi
+        else
+            show_redirect_loader "Internet berhasil diaktifkan" "Menyiapkan koneksi internet..."
         fi
-        show_redirect_loader "Internet berhasil diaktifkan" "Menyiapkan koneksi internet..."
     else
         # COMMIT tetap tersimpan. Saat kembali ke portal, tombol yang sama
         # dapat dipakai untuk mengulang autentikasi tanpa memotong saldo lagi.
