@@ -29,11 +29,20 @@ calculation, idle-timeout settings, or the global session timeout.
 ## Files
 
 - `auth-restore-session-rounding.patch`: proposed source patch.
-- `../../tests/opennds-auth-restore-test.sh`: isolated POSIX shell boundary test.
+- `../../tests/opennds-auth-restore-test.sh`: POSIX shell regression tests.
 
 ## Validation scope
 
-The test covers remaining times -1, 0, 1, 59, 60, 61, 119, and 120 seconds.
-It tests the conversion rule in isolation; it is not a full openNDS build or
-router integration test. The patch has not been applied to a router or merged
-upstream.
+The regression test covers remaining times -1, 0, 1, 59, 60, 61, 119, and
+120 seconds. In CI, it also extracts and executes the actual patched
+`auth_restore()` function from the upstream v11.2.0 source. The harness uses
+a temporary filesystem, fixed time, and stubbed `ndsctl`/configuration
+helpers; it does not contact a running openNDS daemon or payment backend.
+
+The test verifies that expired and exactly-expired sessions do not create a
+preemptive-auth entry, while positive remainders create one with the expected
+rounded-up timeout. CI separately checks that the patch applies cleanly to the
+exact upstream tag and that the patched shell file passes `sh -n`.
+
+This is source-level and mocked regression validation, not a full router
+runtime test. The patch has not been installed on a router or merged upstream.
