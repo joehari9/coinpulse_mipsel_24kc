@@ -25,6 +25,45 @@ static int failures;
     } \
 } while (0)
 
+static void test_lifecycle_lock_rejects_unsafe_paths(void)
+{
+    const char *target = "test-runtime/lifecycle-lock-target";
+    int fd;
+
+    (void)unlink(LIFECYCLE_LOCK_FILE);
+    (void)unlink(target);
+    {
+        FILE *fp = fopen(target, "w");
+        CHECK(fp != NULL, "create lifecycle-lock symlink target");
+        if (fp) {
+            fputs("KEEP\\n", fp);
+            fclose(fp);
+        }
+    }
+
+    CHECK(symlink(target, LIFECYCLE_LOCK_FILE) == 0,
+          "create symlink at lifecycle-lock path");
+    fd = acquire_lifecycle_lock();
+    CHECK(fd < 0,
+          "lifecycle lock refuses a symlink path");
+    if (fd >= 0)
+        release_lifecycle_lock(fd);
+    CHECK(access(target, F_OK) == 0,
+          "lifecycle-lock symlink target remains present");
+
+    (void)unlink(LIFECYCLE_LOCK_FILE);
+    CHECK(mkdir(LIFECYCLE_LOCK_FILE, 0700) == 0,
+          "create directory at lifecycle-lock path");
+    fd = acquire_lifecycle_lock();
+    CHECK(fd < 0,
+          "lifecycle lock refuses a directory path");
+    if (fd >= 0)
+        release_lifecycle_lock(fd);
+
+    (void)rmdir(LIFECYCLE_LOCK_FILE);
+    (void)unlink(target);
+}
+
 int main(void)
 {
     int signal_pipe[2];
@@ -35,12 +74,12 @@ int main(void)
     char byte;
     const char *marker = "test-runtime/tx_low-lock-acquired";
 
-    (void)unlink(marker);
     if (mkdir("test-runtime", 0700) < 0 && errno != EEXIST) {
         perror("mkdir");
         return 2;
     }
 
+    test_lifecycle_lock_rejects_unsafe_paths();
     parent_lock = acquire_lifecycle_lock();
     CHECK(parent_lock >= 0, "parent acquires lifecycle lock");
     if (parent_lock < 0)
