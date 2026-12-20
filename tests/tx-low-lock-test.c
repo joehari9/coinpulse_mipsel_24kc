@@ -113,6 +113,43 @@ static void test_restart_record_rejects_symlinks(void)
     (void)unlink("test-runtime/restart-record-output");
 }
 
+
+static void test_pid_ready_reader_rejects_unsafe_paths(void)
+{
+    const char *target = "test-runtime/pid-reader-target";
+    const char *link_path = "test-runtime/pid-reader-link";
+    const char *dir_path = "test-runtime/pid-reader-directory";
+    FILE *fp;
+
+    (void)unlink(target);
+    (void)unlink(link_path);
+    (void)rmdir(dir_path);
+    fp = fopen(target, "w");
+    CHECK(fp != NULL, "create PID/READY reader target");
+    if (fp) {
+        fputs("1234\\n", fp);
+        fclose(fp);
+    }
+
+    CHECK(read_numeric_pid_file(target) == 1234,
+          "PID/READY reader accepts a valid regular file");
+    CHECK(symlink(target, link_path) == 0,
+          "create PID/READY reader symlink");
+    CHECK(read_numeric_pid_file(link_path) < 0,
+          "PID/READY reader refuses symlink paths");
+    CHECK(access(target, F_OK) == 0,
+          "PID/READY reader leaves symlink target untouched");
+
+    CHECK(mkdir(dir_path, 0700) == 0,
+          "create directory at PID/READY reader path");
+    CHECK(read_numeric_pid_file(dir_path) < 0,
+          "PID/READY reader refuses directory paths");
+
+    (void)unlink(link_path);
+    (void)unlink(target);
+    (void)rmdir(dir_path);
+}
+
 int main(void)
 {
     int signal_pipe[2];
@@ -129,6 +166,7 @@ int main(void)
     }
 
     test_lifecycle_lock_rejects_unsafe_paths();
+    test_pid_ready_reader_rejects_unsafe_paths();
     test_restart_record_rejects_symlinks();
     parent_lock = acquire_lifecycle_lock();
     CHECK(parent_lock >= 0, "parent acquires lifecycle lock");
