@@ -53,7 +53,7 @@ static void test_serial_read_result(void)
     CHECK(pipe(pipefd) == 0, "create isolated serial-read pipe");
     if (pipefd[0] < 0 || pipefd[1] < 0) return;
 
-    CHECK(write(pipefd[1], "\\0", 1) == 1,
+    CHECK(write(pipefd[1], "\0", 1) == 1,
           "write one pulse byte to isolated pipe");
     CHECK(read_serial_byte(pipefd[0], &data) == 1 && data == 0x00,
           "serial reader returns a received zero pulse byte");
