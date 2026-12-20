@@ -95,7 +95,12 @@ jobs:
           node-version: 22
 
       - name: Check JavaScript syntax
-        run: node --check koin.js
+        run: |
+          node --check koin.js
+          node --check tests/koin-js-test.js
+
+      - name: Run isolated koin.js SSE behavior test
+        run: node tests/koin-js-test.js
 
       - name: Install Lua 5.1
         run: |
