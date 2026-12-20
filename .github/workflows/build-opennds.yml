@@ -2,6 +2,11 @@ name: Build openNDS MIPS (separate)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [opennds-auth-restore-fix]
+    paths:
+      - ".github/workflows/build-opennds.yml"
+      - "patches/opennds-v11.2.0/auth-restore-session-rounding.patch"
 
 env:
   SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
