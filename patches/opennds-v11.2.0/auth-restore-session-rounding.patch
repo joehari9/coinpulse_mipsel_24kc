@@ -1,6 +1,6 @@
 --- a/forward_authentication_service/libs/libopennds.sh
 +++ b/forward_authentication_service/libs/libopennds.sh
-@@ -1920,11 +1920,12 @@ auth_restore() {
+@@ -1920,10 +1920,14 @@ auth_restore() {
  		session_end="$(echo "$client" | awk -F"=" '{printf("%s", $2)}')"
  
  		session_left=$(($session_end - $now))
