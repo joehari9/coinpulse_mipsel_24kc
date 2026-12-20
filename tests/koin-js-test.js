@@ -60,6 +60,7 @@ class FakeEventSource {
 let fetchCalls = 0;
 let payCalls = 0;
 let statusCalls = 0;
+let statusData = { success: true, active: 1, balance: 1000, committed: 0, paid_amount: 0, remaining: 55 };
 let activeFetches = 0;
 let maxActiveFetches = 0;
 let payResponse = response({
@@ -90,14 +91,7 @@ function fetchStub(url) {
         Promise.resolve(payResponse) :
         (statusCalls === 1 ?
             firstFetch.then(function (value) { return value; }) :
-            Promise.resolve(response({
-                success: true,
-                active: 1,
-                balance: 1000,
-                committed: 0,
-                paid_amount: 0,
-                remaining: 55
-            })));
+            Promise.resolve(response(statusData)));
 
     return result.finally(function () {
         activeFetches -= 1;
@@ -246,8 +240,39 @@ async function finish() {
     assert.equal(window.koinPaymentInProgress, true,
         "successful payment should keep the in-progress guard until navigation");
 
+    // Simulate reopening/restoring the portal after COMMIT. STATUS must
+    // reconstruct the pending-payment UI from durable backend state.
+    statusData = {
+        success: true,
+        active: 0,
+        balance: 0,
+        committed: 1,
+        paid_amount: 1000,
+        remaining: 0
+    };
+    window.koinPaymentInProgress = false;
+    window.koinSessionActive = true;
+    windowListeners.pageshow({ persisted: true });
+    for (let i = 0; i < 8; i += 1) {
+        await new Promise(function (resolve) { setImmediate(resolve); });
+    }
+    assert.equal(nodes.startPanel.style.display, "none",
+        "pending committed payment should hide the start panel after restore");
+    assert.equal(nodes.sessionPanel.style.display, "",
+        "pending committed payment should restore the payment panel");
+    assert.equal(nodes.saldo.textContent, "1000",
+        "pending committed payment should restore the paid amount");
+    assert.equal(nodes.connectButton.style.display, "",
+        "pending committed payment should show HUBUNGKAN INTERNET");
+    assert.equal(nodes.cancelButton.style.display, "none",
+        "pending committed payment must not show CANCEL");
+    assert.match(nodes.sessionInfo.textContent, /Pembayaran tersimpan/,
+        "pending committed payment should explain how to resume");
+
     // Guard the JavaScript test fixture against accidental ThemeSpec ID drift.
     const theme = fs.readFileSync("theme_wifi_koin.sh", "utf8");
+    assert.match(theme, /case "\$PAYMENT_ACTIVE:\$PAYMENT_COMMITTED" in[\\s\\S]*?1:0\\|0:1\\) SESSION_VISIBLE=1/,
+        "ThemeSpec must restore the payment panel for active sessions and pending committed payments");
     assert.match(theme, /id="connectForm"/,
         "ThemeSpec must render the connectForm used by koin.js");
     assert.match(theme, /id="connectButton"/,
