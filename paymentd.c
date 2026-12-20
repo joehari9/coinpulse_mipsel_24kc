@@ -1155,7 +1155,7 @@ static int validate_sequence_floor(unsigned long long last_event_id,
     struct stat sequence_st;
 
     if (sequence_fd < 0) {
-        fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\\n");
+        fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\n");
         return -1;
     }
     if (fstat(sequence_fd, &sequence_st) < 0 ||
@@ -1163,7 +1163,7 @@ static int validate_sequence_floor(unsigned long long last_event_id,
         int saved_errno = errno;
         close(sequence_fd);
         errno = saved_errno ? saved_errno : EINVAL;
-        fprintf(stderr, "Event sequence bukan regular file; antrean ditahan.\\n");
+        fprintf(stderr, "Event sequence bukan regular file; antrean ditahan.\n");
         return -1;
     }
     FILE *fp = fdopen(sequence_fd, "r");
@@ -1569,7 +1569,7 @@ static int process_pending(void)
                     int saved_errno = errno;
                     close(badfd);
                     errno = saved_errno ? saved_errno : EINVAL;
-                    fprintf(stderr, "File karantina bukan regular file; pending ditahan.\\n");
+                    fprintf(stderr, "File karantina bukan regular file; pending ditahan.\n");
                     result = -1;
                     break;
                 }
