@@ -10,6 +10,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -455,6 +456,62 @@ static int tx_low_is_ready(void)
 
     return 1;
 }
+/* Signal only the process instance pinned by a pidfd. No kill(PID) fallback. */
+#ifndef TX_LOW_PIDFD_OPEN_CALL
+#if defined(SYS_pidfd_open)
+#define TX_LOW_PIDFD_OPEN_CALL(pid, flags) syscall(SYS_pidfd_open, (pid), (flags))
+#else
+#define TX_LOW_PIDFD_OPEN_CALL(pid, flags) ((void)(pid), (void)(flags), errno = ENOSYS, -1L)
+#endif
+#endif
+
+#ifndef TX_LOW_PIDFD_SEND_SIGNAL_CALL
+#if defined(SYS_pidfd_send_signal)
+#define TX_LOW_PIDFD_SEND_SIGNAL_CALL(pidfd, sig) syscall(SYS_pidfd_send_signal, (pidfd), (sig), (siginfo_t *)NULL, 0U)
+#else
+#define TX_LOW_PIDFD_SEND_SIGNAL_CALL(pidfd, sig) ((void)(pidfd), (void)(sig), errno = ENOSYS, -1L)
+#endif
+#endif
+
+static int signal_tx_low_process(pid_t pid, int sig)
+{
+    long opened;
+    long sent;
+    int saved_errno;
+
+    if (pid <= 1) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    opened = TX_LOW_PIDFD_OPEN_CALL(pid, 0U);
+    if (opened < 0)
+        return -1;
+    if (opened > INT_MAX) {
+        (void)close((int)opened);
+        errno = EOVERFLOW;
+        return -1;
+    }
+
+    /* Revalidate after pidfd_open: the descriptor pins one process instance. */
+    if (read_pid() != (int)pid || !tx_low_is_ready() ||
+        !process_is_tx_low(pid)) {
+        (void)close((int)opened);
+        errno = ESTALE;
+        return -1;
+    }
+
+    sent = TX_LOW_PIDFD_SEND_SIGNAL_CALL((int)opened, sig);
+    saved_errno = errno;
+    (void)close((int)opened);
+
+    if (sent < 0) {
+        errno = saved_errno;
+        return -1;
+    }
+
+    return 0;
+}
 
 static int read_restart_record(const char *path,
                                pid_t *pid_out,
@@ -634,21 +691,8 @@ static int restart_tx_low(void)
         goto out;
     }
 
-    /*
-     * Revalidate the PID marker, READY marker, and executable immediately
-     * before signaling. This narrows (but cannot eliminate) the PID-reuse
-     * window between checking /proc and kill().
-     */
-    if (read_pid() != pid || !tx_low_is_ready() ||
-        !process_is_tx_low((pid_t)pid)) {
-        fprintf(stderr,
-                "Identitas atau readiness TX_LOW berubah sebelum RESTART. "
-                "Tidak mengirim sinyal.\\n");
-        goto out;
-    }
-
-    if (kill((pid_t)pid, SIGUSR1) < 0) {
-        perror("Gagal mengirim sinyal restart TX_LOW");
+    if (signal_tx_low_process((pid_t)pid, SIGUSR1) < 0) {
+        perror("Gagal mengirim SIGUSR1 melalui pidfd ke TX_LOW");
         goto out;
     }
 
@@ -714,21 +758,8 @@ static int stop_tx_low(void)
         goto out;
     }
 
-    /*
-     * Recheck the worker identity and both markers immediately before
-     * signaling. This narrows the PID-reuse window and fails closed if
-     * the readiness state changed after the initial read.
-     */
-    if (read_pid() != pid || !tx_low_is_ready() ||
-        !process_is_tx_low((pid_t)pid)) {
-        fprintf(stderr,
-                "Identitas atau readiness TX_LOW berubah sebelum STOP. "
-                "Tidak mengirim sinyal.\n");
-        goto out;
-    }
-
-    if (kill((pid_t)pid, SIGTERM) < 0) {
-        perror("Gagal mengirim SIGTERM");
+    if (signal_tx_low_process((pid_t)pid, SIGTERM) < 0) {
+        perror("Gagal mengirim SIGTERM melalui pidfd ke TX_LOW");
         goto out;
     }
 
