@@ -23,6 +23,7 @@ static int test_pidfd_signal;
 static int test_pidfd_open_errno;
 static int test_pidfd_send_errno;
 static int test_pidfd_send_calls;
+static int test_pidfd_fd_valid;
 #define TX_LOW_IOCTL_CALL test_tx_low_ioctl
 #define TX_LOW_PIDFD_OPEN_CALL test_pidfd_open_call
 #define TX_LOW_PIDFD_SEND_SIGNAL_CALL test_pidfd_send_signal_call
@@ -53,7 +54,7 @@ static long test_pidfd_open_call(pid_t pid, unsigned int flags)
 
 static long test_pidfd_send_signal_call(int pidfd, int sig)
 {
-    CHECK(fcntl(pidfd, F_GETFD) >= 0, "pidfd fixture is open during signal");
+    test_pidfd_fd_valid = (fcntl(pidfd, F_GETFD) >= 0);
     test_pidfd_signal = sig;
     test_pidfd_send_calls++;
     if (test_pidfd_send_errno) {
@@ -425,7 +426,7 @@ static void test_pidfd_signal_fails_closed(void)
     test_pidfd_send_calls = 0;
     CHECK(signal_tx_low_process(getpid(), SIGUSR1) == 0,
           "pidfd signaling accepts the validated TX_LOW process");
-    CHECK(test_pidfd_target == getpid() && test_pidfd_flags == 0U,
+    CHECK(test_pidfd_fd_valid,\n          "pidfd fixture remains open during signal delivery");\n    CHECK(test_pidfd_target == getpid() && test_pidfd_flags == 0U,
           "pidfd_open receives the expected PID and flags");
     CHECK(test_pidfd_signal == SIGUSR1 && test_pidfd_send_calls == 1,
           "pidfd_send_signal receives the requested signal");
