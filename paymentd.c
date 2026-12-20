@@ -1215,10 +1215,15 @@ static int rotate_queue_locked(void)
     if (fd < 0)
         return -1;
 
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
-        int saved_errno = errno ? errno : EINVAL;
+    if (fstat(fd, &st) < 0) {
+        int saved_errno = errno;
         close(fd);
         errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
         return -1;
     }
     if (close(fd) < 0)
@@ -1244,10 +1249,15 @@ static int rotate_queue_locked(void)
     if (fd < 0)
         return -1;
 
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
-        int saved_errno = errno ? errno : EINVAL;
+    if (fstat(fd, &st) < 0) {
+        int saved_errno = errno;
         close(fd);
         errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
         return -1;
     }
     if (close(fd) < 0)
@@ -1408,12 +1418,16 @@ static int process_pending(void)
         return errno == ENOENT ? 0 : -1;
 
     struct stat pending_st;
-    if (fstat(pending_fd, &pending_st) < 0 ||
-        !S_ISREG(pending_st.st_mode)) {
-        int saved_errno = errno ? errno : EINVAL;
+    if (fstat(pending_fd, &pending_st) < 0) {
+        int saved_errno = errno;
         close(pending_fd);
         errno = saved_errno;
-        fprintf(stderr, "Pending bukan regular file; queue ditahan.\\n");
+        return -1;
+    }
+    if (!S_ISREG(pending_st.st_mode)) {
+        close(pending_fd);
+        errno = EINVAL;
+        fprintf(stderr, "Pending bukan regular file; queue ditahan.\n");
         return -1;
     }
 
