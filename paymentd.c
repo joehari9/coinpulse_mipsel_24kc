@@ -3311,7 +3311,7 @@ int main(void)
 
     if (!running) {
         int stop_result = tx_low_stop_checked("startup interrupted");
-        (void)remove_owned_socket_path(socket_fd);
+        (void)remove_owned_socket_path();
         close(socket_fd);
         return stop_result == 0 ? 0 : 1;
     }
@@ -3323,7 +3323,7 @@ int main(void)
         if (tx_low_stop_checked("readiness lock failure") < 0)
             fprintf(stderr,
                     "CRITICAL: TX_LOW belum terkonfirmasi STOP.\n");
-        (void)remove_owned_socket_path(socket_fd);
+        (void)remove_owned_socket_path();
         close(socket_fd);
         return 1;
     }
@@ -3356,7 +3356,7 @@ int main(void)
     }
 
     int stop_result = tx_low_stop_checked("shutdown paymentd");
-    (void)remove_owned_socket_path(socket_fd);
+    (void)remove_owned_socket_path();
     close(socket_fd);
 
     if (stop_result < 0) {
