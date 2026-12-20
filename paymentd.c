@@ -1198,20 +1198,30 @@ static int rotate_queue_locked(void)
     int fd;
     struct stat st;
 
-    /* Pending lama harus diselesaikan lebih dahulu. */
-    if (access(PENDING_FILE, F_OK) == 0)
+    /* Pending lama harus berupa regular file; jangan ikuti symlink. */
+    if (lstat(PENDING_FILE, &st) == 0) {
+        if (!S_ISREG(st.st_mode)) {
+            errno = EINVAL;
+            return -1;
+        }
         return 0;
+    }
+    if (errno != ENOENT)
+        return -1;
 
-    /* Pastikan file event tersedia. */
-    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
+    /* Pastikan file event tersedia dan merupakan regular file. */
+    fd = open(EVENT_FILE,
+              O_CREAT | O_WRONLY | O_APPEND | O_NOFOLLOW, 0600);
     if (fd < 0)
         return -1;
 
-    if (close(fd) < 0)
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+        int saved_errno = errno ? errno : EINVAL;
+        close(fd);
+        errno = saved_errno;
         return -1;
-
-    if (stat(EVENT_FILE, &st) < 0)
+    }
+    if (close(fd) < 0)
         return -1;
 
     /* Tidak ada event untuk dipindahkan. */
@@ -1229,11 +1239,17 @@ static int rotate_queue_locked(void)
      * Buat file event baru.
      * Pending tetap dipertahankan jika gagal.
      */
-    fd = open(EVENT_FILE, O_CREAT | O_WRONLY | O_APPEND, 0600);
-
+    fd = open(EVENT_FILE,
+              O_CREAT | O_WRONLY | O_APPEND | O_NOFOLLOW, 0600);
     if (fd < 0)
         return -1;
 
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+        int saved_errno = errno ? errno : EINVAL;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
     if (close(fd) < 0)
         return -1;
 
@@ -1387,10 +1403,25 @@ static int process_pending(void)
     if (state_guard_reconcile() < 0)
         return -1;
 
-    FILE *fp = fopen(PENDING_FILE, "r+");
-
-    if (!fp)
+    int pending_fd = open(PENDING_FILE, O_RDWR | O_NOFOLLOW);
+    if (pending_fd < 0)
         return errno == ENOENT ? 0 : -1;
+
+    struct stat pending_st;
+    if (fstat(pending_fd, &pending_st) < 0 ||
+        !S_ISREG(pending_st.st_mode)) {
+        int saved_errno = errno ? errno : EINVAL;
+        close(pending_fd);
+        errno = saved_errno;
+        fprintf(stderr, "Pending bukan regular file; queue ditahan.\\n");
+        return -1;
+    }
+
+    FILE *fp = fdopen(pending_fd, "r+");
+    if (!fp) {
+        close(pending_fd);
+        return -1;
+    }
 
     int lockfd = lock_payment_state();
 
