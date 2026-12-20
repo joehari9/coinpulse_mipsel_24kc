@@ -1815,26 +1815,47 @@ static int remove_stale_socket_path(void)
     return unlink(SOCKET_FILE);
 }
 
-/* Remove the pathname only if it still identifies this daemon's socket inode. */
-static int remove_owned_socket_path(int socket_fd)
+/*
+ * Unix socket descriptors and filesystem socket nodes have different inode
+ * identities on Linux. Record the pathname inode immediately after bind,
+ * then compare later cleanup against that saved filesystem identity.
+ */
+static struct stat owned_socket_path;
+static int owned_socket_path_valid;
+
+static int capture_owned_socket_path(void)
 {
-    struct stat owned;
+    if (lstat(SOCKET_FILE, &owned_socket_path) < 0)
+        return -1;
+    if (!S_ISSOCK(owned_socket_path.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    owned_socket_path_valid = 1;
+    return 0;
+}
+
+/* Remove the pathname only while it still identifies the socket node we bound. */
+static int remove_owned_socket_path(void)
+{
     struct stat path;
 
-    if (socket_fd < 0 || fstat(socket_fd, &owned) < 0)
-        return -1;
-    if (!S_ISSOCK(owned.st_mode)) {
+    if (!owned_socket_path_valid) {
         errno = EINVAL;
         return -1;
     }
     if (lstat(SOCKET_FILE, &path) < 0)
         return errno == ENOENT ? 0 : -1;
     if (!S_ISSOCK(path.st_mode) ||
-        path.st_dev != owned.st_dev || path.st_ino != owned.st_ino) {
+        path.st_dev != owned_socket_path.st_dev ||
+        path.st_ino != owned_socket_path.st_ino) {
         errno = ESTALE;
         return -1;
     }
-    return unlink(SOCKET_FILE);
+    if (unlink(SOCKET_FILE) < 0)
+        return -1;
+    owned_socket_path_valid = 0;
+    return 0;
 }
 
 static int setup_socket(void)
@@ -1871,16 +1892,22 @@ static int setup_socket(void)
         return -1;
     }
 
+    if (capture_owned_socket_path() < 0) {
+        perror("Gagal merekam identitas path socket yang baru di-bind");
+        close(fd);
+        return -1;
+    }
+
     if (chmod(SOCKET_FILE, 0600) < 0) {
         perror("Gagal mengatur permission socket");
-        (void)remove_owned_socket_path(fd);
+        (void)remove_owned_socket_path();
         close(fd);
         return -1;
     }
 
     if (listen(fd, 4) < 0) {
         perror("Gagal listen socket");
-        (void)remove_owned_socket_path(fd);
+        (void)remove_owned_socket_path();
         close(fd);
         return -1;
     }
@@ -1890,7 +1917,7 @@ static int setup_socket(void)
     if (flags < 0 ||
         fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         perror("Gagal mengatur socket nonblocking");
-        (void)remove_owned_socket_path(fd);
+        (void)remove_owned_socket_path();
         close(fd);
         return -1;
     }
