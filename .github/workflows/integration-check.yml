@@ -65,6 +65,12 @@ jobs:
             -o /tmp/paymentd-test tests/paymentd-test.c
           /tmp/paymentd-test
 
+      - name: Run authenticated-client ACK retry regression tests
+        run: |
+          set -eu
+          sh -n tests/theme-auth-retry-test.sh
+          sh tests/theme-auth-retry-test.sh
+
       - name: Run isolated koin sequence tests
         run: |
           set -eu
