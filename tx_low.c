@@ -270,6 +270,19 @@ static int read_numeric_pid_file(const char *path)
     return (int)pid;
 }
 
+static int path_is_absent(const char *path)
+{
+    struct stat st;
+
+    if (lstat(path, &st) == 0)
+        return 0;
+
+    if (errno == ENOENT)
+        return 1;
+
+    return -1;
+}
+
 static int read_pid(void)
 {
     return read_numeric_pid_file(PID_FILE);
@@ -626,25 +639,23 @@ static int stop_tx_low(void)
     pid = read_pid();
 
     if (pid < 0) {
-        if (access(PID_FILE, F_OK) < 0 && errno == ENOENT) {
-            if (access(READY_FILE, F_OK) == 0) {
-                fprintf(stderr,
-                        "READY file tertinggal. Periksa %s secara manual.\n",
-                        READY_FILE);
-                goto out;
-            }
-            if (errno != ENOENT) {
-                perror("Gagal memeriksa READY file");
-                goto out;
-            }
+        int pid_absent = path_is_absent(PID_FILE);
+        int ready_absent = path_is_absent(READY_FILE);
 
-            printf("Proses TX_LOW tidak sedang berjalan.\n");
+        if (pid_absent < 0 || ready_absent < 0) {
+            perror("Gagal memeriksa marker PID/READY TX_LOW");
+            goto out;
+        }
+
+        if (pid_absent && ready_absent) {
+            printf("Proses TX_LOW tidak sedang berjalan.\\n");
             result = 0;
             goto out;
         }
 
-        fprintf(stderr, "PID file TX_LOW tidak valid. Periksa %s\n",
-                PID_FILE);
+        fprintf(stderr,
+                "Marker PID/READY TX_LOW masih ada atau tidak valid. "
+                "Periksa secara manual.\\n");
         goto out;
     }
 
@@ -665,18 +676,18 @@ static int stop_tx_low(void)
     for (i = 0; i < 5; i++) {
         sleep(1);
 
-        if (access(PID_FILE, F_OK) < 0) {
-            if (errno != ENOENT) {
-                perror("Gagal memeriksa PID file");
+        {
+            int pid_absent = path_is_absent(PID_FILE);
+            int ready_absent = path_is_absent(READY_FILE);
+
+            if (pid_absent < 0 || ready_absent < 0) {
+                perror("Gagal memeriksa marker PID/READY TX_LOW");
                 goto out;
             }
-            if (access(READY_FILE, F_OK) < 0) {
-                if (errno == ENOENT) {
-                    printf("Proses TX_LOW sudah berhenti.\n");
-                    result = 0;
-                    goto out;
-                }
-                perror("Gagal memeriksa READY file");
+
+            if (pid_absent && ready_absent) {
+                printf("Proses TX_LOW sudah berhenti.\\n");
+                result = 0;
                 goto out;
             }
         }
