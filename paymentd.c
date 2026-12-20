@@ -1801,6 +1801,20 @@ static int process_pending(void)
 //soket
 
 
+/* Remove only a stale socket node; never unlink an unexpected file or symlink. */
+static int remove_stale_socket_path(void)
+{
+    struct stat st;
+
+    if (lstat(SOCKET_FILE, &st) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(st.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return unlink(SOCKET_FILE);
+}
+
 static int setup_socket(void)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1822,7 +1836,11 @@ static int setup_socket(void)
         return -1;
     }
 
-    unlink(SOCKET_FILE);
+    if (remove_stale_socket_path() < 0) {
+        perror("Path socket lama bukan socket yang aman dihapus");
+        close(fd);
+        return -1;
+    }
 
     if (bind(fd, (struct sockaddr *)&addr,
              sizeof(addr)) < 0) {
