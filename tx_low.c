@@ -412,13 +412,28 @@ static int read_restart_record(const char *path,
                                unsigned long *seq_out)
 {
     FILE *fp;
+    struct stat st;
+    int fd;
     long pid;
     unsigned long seq;
     int c;
 
-    fp = fopen(path, "r");
-    if (!fp)
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
         return -1;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+        int saved_errno = errno ? errno : EINVAL;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        return -1;
+    }
 
     if (fscanf(fp, "%ld %lu", &pid, &seq) != 2 ||
         pid <= 1 || pid > INT_MAX || seq == 0) {
@@ -448,6 +463,7 @@ static int write_restart_record(const char *path,
                                 unsigned long seq)
 {
     int fd;
+    struct stat st;
     int len;
     int written = 0;
     char buffer[64];
@@ -458,9 +474,24 @@ static int write_restart_record(const char *path,
     if (len <= 0 || (size_t)len >= sizeof(buffer))
         return -1;
 
-    fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    fd = open(tmp_path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK,
+              0600);
     if (fd < 0)
         return -1;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+        int saved_errno = errno ? errno : EINVAL;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+
+    if (ftruncate(fd, 0) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
 
     while (written < len) {
         int n = write(fd, buffer + written, len - written);
