@@ -281,7 +281,8 @@ static int read_serial_byte(int fd, unsigned char *data)
     ssize_t n = read(fd, data, 1);
     if (n == 1) return 1;
     if (n == 0) return 0;
-    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) return 2;
+    if (errno == EINTR) return 2;
+    if (errno == EAGAIN || errno == EWOULDBLOCK) return 3;
     return -1;
 }
 
@@ -1102,7 +1103,8 @@ int main(void)
                 } else if (read_result < 0) {
                     perror("Gagal membaca serial");
                     serial_putus = 1;
-                } else if (events & (POLLERR | POLLHUP | POLLNVAL)) {
+                } else if (read_result == 3 &&
+                           (events & (POLLERR | POLLHUP | POLLNVAL))) {
                     fprintf(stderr, "Koneksi serial terputus.\\n");
                     serial_putus = 1;
                 }
