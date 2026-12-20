@@ -3045,10 +3045,14 @@ static void handle_ack(
 
     state.committed = 2;
 
-    if (save_state(&state) < 0) {
+    int save_result = save_state(&state);
+
+    if (save_result < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,"
-                 "\"error\":\"state_save_failed\"}\n");
+                 "\"error\":\"%s\"}\n",
+                 save_result == -2 ? "state_sync_uncertain" :
+                                     "state_save_failed");
 
         unlock_payment_state(lockfd);
         return;
