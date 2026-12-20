@@ -398,22 +398,6 @@ static void test_pid_ready_reader_rejects_unsafe_paths(void)
     (void)rmdir(dir_path);
 }
 
-int main(void)
-{
-    int signal_pipe[2];
-    int parent_lock;
-    pid_t child;
-    int status = 0;
-    struct timespec pause = {0, 150000000L};
-    char byte;
-    const char *marker = "test-runtime/tx_low-lock-acquired";
-
-    if (mkdir("test-runtime", 0700) < 0 && errno != EEXIST) {
-        perror("mkdir");
-        return 2;
-    }
-
-
 static void test_pidfd_signal_fails_closed(void)
 {
     (void)unlink(PID_FILE);
@@ -459,6 +443,23 @@ static void test_pidfd_signal_fails_closed(void)
     test_pidfd_open_errno = 0;
     test_pidfd_send_errno = 0;
 }
+
+
+int main(void)
+{
+    int signal_pipe[2];
+    int parent_lock;
+    pid_t child;
+    int status = 0;
+    struct timespec pause = {0, 150000000L};
+    char byte;
+    const char *marker = "test-runtime/tx_low-lock-acquired";
+
+    if (mkdir("test-runtime", 0700) < 0 && errno != EEXIST) {
+        perror("mkdir");
+        return 2;
+    }
+
 
     test_pidfd_signal_fails_closed();
     test_wait_helper_handles_signal_during_wait();
