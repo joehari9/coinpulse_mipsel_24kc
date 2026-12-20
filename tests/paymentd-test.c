@@ -1113,11 +1113,9 @@ static void test_expiry_flushes_pre_deadline_coin_before_expiring(void)
 {
     PaymentState state = active_fixture();
     long long now = (long long)time(NULL);
-    char event_time[64];
     state.coin_deadline = now - 1;
     CHECK(save_state(&state) == 0,
           "prepare expired session before queued-event expiry test");
-    snprintf(event_time, sizeof(event_time), "%lld", state.coin_deadline - 1);
     write_event(1, state.coin_deadline - 1, 500);
 
     CHECK(expire_payment_session() == 0,
