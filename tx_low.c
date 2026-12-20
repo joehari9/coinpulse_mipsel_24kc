@@ -205,14 +205,16 @@ static int clear_tx_break(int fd)
     return TX_LOW_IOCTL_CALL(fd, TIOCCBRK);
 }
 
-static void remove_ready_file(void);
+static int remove_ready_file(void);
 
 static int clear_break_and_remove_ready(int fd)
 {
     if (clear_tx_break(fd) < 0)
         return -1;
 
-    remove_ready_file();
+    if (remove_ready_file() < 0)
+        return -1;
+
     return 0;
 }
 
@@ -402,12 +404,25 @@ static int create_ready_file(void)
     return 0;
 }
 
-static void remove_ready_file(void)
+static int remove_ready_file(void)
 {
     int pid = read_ready_pid();
 
-    if (pid == (int)getpid())
-        (void)unlink(READY_FILE);
+    if (pid != (int)getpid()) {
+        errno = (pid < 0) ? EIO : EPERM;
+        return -1;
+    }
+
+    if (unlink(READY_FILE) < 0)
+        return -1;
+
+    if (path_is_absent(READY_FILE) != 1) {
+        if (errno == 0)
+            errno = EIO;
+        return -1;
+    }
+
+    return 0;
 }
 
 static void remove_pid_file(void)
