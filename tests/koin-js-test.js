@@ -5,16 +5,21 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 
 function node() {
+    const listeners = {};
     return {
+        listeners: listeners,
         style: { display: "" },
         dataset: {},
         textContent: "",
         parentNode: { style: { display: "" } },
-        addEventListener: function () {},
+        addEventListener: function (name, callback) {
+            listeners[name] = callback;
+        },
         querySelector: function () {
             return { value: "fas-test" };
         },
-        getAttribute: function () { return "/portal"; }
+        getAttribute: function () { return "/portal"; },
+        submit: function () { this.submitted = true; }
     };
 }
 
@@ -53,6 +58,8 @@ class FakeEventSource {
 }
 
 let fetchCalls = 0;
+let payCalls = 0;
+let statusCalls = 0;
 let activeFetches = 0;
 let maxActiveFetches = 0;
 let resolveFirst;
@@ -68,21 +75,28 @@ function response(data) {
     };
 }
 
-function fetchStub() {
+function fetchStub(url) {
     fetchCalls += 1;
+    if (url.indexOf("action%3Dpay") !== -1) payCalls += 1;
+    if (url.indexOf("action%3Dstatus") !== -1) statusCalls += 1;
     activeFetches += 1;
     maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
 
-    const result = fetchCalls === 1 ?
-        firstFetch.then(function (value) { return value; }) :
+    const result = url.indexOf("action%3Dpay") !== -1 ?
         Promise.resolve(response({
-            success: true,
-            active: 1,
-            balance: 1000,
-            committed: 0,
-            paid_amount: 0,
-            remaining: 55
-        }));
+            success: false,
+            error: "simulated_payment_failure"
+        })) :
+        (statusCalls === 1 ?
+            firstFetch.then(function (value) { return value; }) :
+            Promise.resolve(response({
+                success: true,
+                active: 1,
+                balance: 1000,
+                committed: 0,
+                paid_amount: 0,
+                remaining: 55
+            })));
 
     return result.finally(function () {
         activeFetches -= 1;
@@ -189,7 +203,30 @@ async function finish() {
     assert.equal(maxActiveFetches, 1,
         "BFCache restore created overlapping STATUS requests");
 
-    console.log("PASS: initial STATUS, SSE burst coalescing, reconnect refresh, pagehide cleanup, and BFCache restore");
+    // A failed payment request must restore notifications and refresh STATUS.
+    const beforePaymentFailure = eventSource;
+    const statusBeforePaymentFailure = statusCalls;
+    assert.equal(typeof nodes.connectForm.listeners.submit, "function",
+        "connect form submit handler was not registered");
+    nodes.connectForm.listeners.submit({ preventDefault: function () {} });
+    for (let i = 0; i < 8; i += 1) {
+        await new Promise(function (resolve) { setImmediate(resolve); });
+    }
+    assert.equal(payCalls, 1, "payment failure scenario did not call pay");
+    assert.notEqual(eventSource, beforePaymentFailure,
+        "failed payment should create a fresh SSE connection");
+    assert.equal(beforePaymentFailure.closed, true,
+        "payment attempt should close the previous SSE connection");
+    assert.equal(eventSource.closed, false,
+        "SSE should be open again after payment failure");
+    assert.equal(window.koinPaymentInProgress, false,
+        "payment-in-progress flag should reset after failure");
+    assert.equal(statusCalls, statusBeforePaymentFailure + 1,
+        "failed payment should trigger exactly one STATUS refresh");
+    assert.equal(maxActiveFetches, 1,
+        "payment failure recovery created overlapping requests");
+
+    console.log("PASS: initial STATUS, SSE burst coalescing, reconnect refresh, pagehide cleanup, BFCache restore, and payment-failure recovery");
 }
 
 finish().catch(function (error) {
