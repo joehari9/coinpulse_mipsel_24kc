@@ -74,15 +74,30 @@ payment_client_is_authenticated() {
     [ -n "$clientmac" ] || return 1
 
     CLIENT_STATE_JSON=$(
-        /usr/bin/ndsctl json "$clientmac" 2>/dev/null
+        "${NDSCTL:-/usr/bin/ndsctl}" json "$clientmac" 2>/dev/null
     ) || return 1
 
     CLIENT_STATE=$(
         printf '%s' "$CLIENT_STATE_JSON" |
         jsonfilter -e '@.state' 2>/dev/null
     )
+    [ "$CLIENT_STATE" = "Authenticated" ] || return 1
 
-    [ "$CLIENT_STATE" = "Authenticated" ]
+    # Status Authenticated saja belum membuktikan autentikasi berasal dari
+    # COMMIT ini. session_start harus sama atau lebih baru dari committed_at.
+    CLIENT_SESSION_START=$(
+        printf '%s' "$CLIENT_STATE_JSON" |
+        jsonfilter -e '@.session_start' 2>/dev/null
+    )
+
+    case "$PAYMENT_COMMITTED_AT" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    case "$CLIENT_SESSION_START" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+
+    [ "$CLIENT_SESSION_START" -ge "$PAYMENT_COMMITTED_AT" ]
 }
 
 landing_page() {
