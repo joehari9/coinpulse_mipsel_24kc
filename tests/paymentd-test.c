@@ -248,6 +248,37 @@ static void write_event(unsigned long long id, long long timestamp,
 }
 
 
+static void test_socket_path_rejects_unsafe_objects(void)
+{
+    const char *target = "test-runtime/socket-target";
+    struct stat st;
+
+    remove_if_present(SOCKET_FILE);
+    remove_if_present(target);
+    write_text(target, "KEEP\\n");
+    CHECK(symlink("socket-target", SOCKET_FILE) == 0,
+          "prepare symlink at the control socket path");
+    CHECK(remove_stale_socket_path() < 0,
+          "stale socket cleanup refuses a symlink");
+    CHECK(lstat(SOCKET_FILE, &st) == 0 && S_ISLNK(st.st_mode),
+          "socket cleanup preserves rejected symlink");
+    FILE *fp = fopen(target, "r");
+    char value[32] = {0};
+    int unchanged = fp && fgets(value, sizeof(value), fp) &&
+                    strcmp(value, "KEEP\\n") == 0;
+    if (fp) fclose(fp);
+    CHECK(unchanged, "socket cleanup does not modify symlink target");
+    remove_if_present(SOCKET_FILE);
+
+    write_text(SOCKET_FILE, "KEEP\\n");
+    CHECK(remove_stale_socket_path() < 0,
+          "stale socket cleanup refuses a regular file");
+    CHECK(exists(SOCKET_FILE),
+          "socket cleanup preserves an unexpected regular file");
+    remove_if_present(SOCKET_FILE);
+    remove_if_present(target);
+}
+
 static void test_lock_file_rejects_unsafe_objects(void)
 {
     const char *path = "test-runtime/lock-path";
@@ -1200,6 +1231,7 @@ int main(void)
 {
     reset_runtime();
     test_event_queue_rejects_symlinks();
+    test_socket_path_rejects_unsafe_objects();
 
     reset_runtime();
     test_intent_blocks_payment_queue();
