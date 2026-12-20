@@ -71,6 +71,7 @@ STUB
         mountpoint="$TEST_MOUNT"
     }
     get_option_from_config() { :; }
+    sessiontimeout="" uploadquota="" downloadquota="" uploadrate="" downloadrate=""
     check_heartbeat() { dead=0; }
     get_list_from_config() { param=""; }
 
