@@ -248,6 +248,38 @@ static void write_event(unsigned long long id, long long timestamp,
 }
 
 
+static void test_lock_file_rejects_unsafe_objects(void)
+{
+    const char *path = "test-runtime/lock-path";
+    const char *target = "test-runtime/lock-target";
+    struct stat st;
+
+    remove_if_present(path);
+    remove_if_present(target);
+    write_text(target, "KEEP\\n");
+    CHECK(symlink("lock-target", path) == 0,
+          "prepare symlink at a persistent lock path");
+    CHECK(open_lock_file(path) < 0,
+          "lock-file opener refuses symlinks");
+    CHECK(lstat(path, &st) == 0 && S_ISLNK(st.st_mode),
+          "lock-file opener preserves rejected symlink");
+    FILE *fp = fopen(target, "r");
+    char value[32] = {0};
+    int unchanged = fp && fgets(value, sizeof(value), fp) &&
+                    strcmp(value, "KEEP\\n") == 0;
+    if (fp) fclose(fp);
+    CHECK(unchanged, "lock-file opener does not modify symlink target");
+    unlink(path);
+
+    CHECK(mkdir(path, 0700) == 0,
+          "prepare directory at a persistent lock path");
+    CHECK(open_lock_file(path) < 0,
+          "lock-file opener refuses directories");
+    CHECK(rmdir(path) == 0,
+          "remove isolated lock-path directory");
+    unlink(target);
+}
+
 static void test_guard_blocks_worker_activation(void)
 {
     PaymentState state = active_fixture();
@@ -1172,6 +1204,7 @@ int main(void)
     reset_runtime();
     test_intent_blocks_payment_queue();
     reset_runtime();
+    test_lock_file_rejects_unsafe_objects();
     test_guard_blocks_worker_activation();
     reset_runtime();
     test_uncertain_state_sync_keeps_worker_blocked();
