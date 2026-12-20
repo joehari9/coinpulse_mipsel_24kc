@@ -1125,7 +1125,11 @@ int main(void)
 
             } else {
 
-                fprintf(stderr,\n                    "FATAL: jumlah pulsa tidak dikenal (%d); proses dihentikan untuk audit.\\n",\n                    pulsa);\n                close(fd);\n                return 1;
+                fprintf(stderr,
+                    "FATAL: jumlah pulsa tidak dikenal (%d); proses dihentikan untuk audit.\n",
+                    pulsa);
+                close(fd);
+                return 1;
             }
 
             fflush(stdout);
