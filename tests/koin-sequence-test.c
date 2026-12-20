@@ -50,16 +50,36 @@ static void test_serial_read_result(void)
 {
     int pipefd[2] = {-1, -1};
     unsigned char data = 0xff;
+    struct pollfd pfd;
     CHECK(pipe(pipefd) == 0, "create isolated serial-read pipe");
     if (pipefd[0] < 0 || pipefd[1] < 0) return;
 
-    CHECK(write(pipefd[1], "\0", 1) == 1,
-          "write one pulse byte to isolated pipe");
-    CHECK(read_serial_byte(pipefd[0], &data) == 1 && data == 0x00,
-          "serial reader returns a received zero pulse byte");
+    CHECK(write(pipefd[1], "\0\0", 2) == 2,
+          "write two pulse bytes before simulated serial disconnect");
     close(pipefd[1]);
+
+    pfd.fd = pipefd[0];
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    CHECK(poll(&pfd, 1, 1000) > 0 &&
+          (pfd.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP),
+          "buffered pulse data remains readable with POLLIN and POLLHUP");
+
+    CHECK(read_serial_byte(pipefd[0], &data) == 1 && data == 0x00,
+          "serial reader drains first zero pulse byte before disconnect");
+    pfd.revents = 0;
+    CHECK(poll(&pfd, 1, 1000) > 0 &&
+          (pfd.revents & (POLLIN | POLLHUP)) == (POLLIN | POLLHUP),
+          "remaining buffered pulse keeps POLLIN asserted with POLLHUP");
+    CHECK(read_serial_byte(pipefd[0], &data) == 1 && data == 0x00,
+          "serial reader drains final buffered pulse byte after disconnect");
+
+    pfd.revents = 0;
+    CHECK(poll(&pfd, 1, 1000) > 0 && (pfd.revents & POLLHUP) &&
+          !(pfd.revents & POLLIN),
+          "POLLHUP remains after buffered pulse bytes are drained");
     CHECK(read_serial_byte(pipefd[0], &data) == 0,
-          "serial reader reports EOF instead of silently ignoring disconnect");
+          "serial reader reports EOF only after buffered bytes are drained");
     close(pipefd[0]);
     CHECK(read_serial_byte(-1, &data) == -1,
           "serial reader reports a fatal descriptor error");
