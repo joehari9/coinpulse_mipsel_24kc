@@ -2,8 +2,9 @@
 
 This directory contains a proposed upstream-source patch for
 `forward_authentication_service/libs/libopennds.sh` from the openNDS
-`v11.2.0` tag. It is deliberately separate from the CoinPulse payment
-implementation and does not modify the router.
+`v11.2.0` tag. The source patch is deliberately separate from the CoinPulse
+payment implementation: it does not change router configuration or
+CoinPulse/payment code.
 
 ## Problem
 
@@ -44,5 +45,24 @@ preemptive-auth entry, while positive remainders create one with the expected
 rounded-up timeout. CI separately checks that the patch applies cleanly to the
 exact upstream tag and that the patched shell file passes `sh -n`.
 
-This is source-level and mocked regression validation, not a full router
-runtime test. The patch has not been installed on a router or merged upstream.
+## Router validation
+
+A package containing this patch was built for `mipsel_24kc` and installed
+on an OpenWrt 23.05.3 test router running openNDS v11.2.0-1. The installed
+`auth_restore()` function was extracted from
+`/usr/lib/opennds/libopennds.sh` and executed by an isolated runtime harness
+with mocked dependencies and a temporary test filesystem.
+
+All six runtime boundary cases passed:
+
+- -1 seconds: skipped
+- 0 seconds: skipped
+- 1 second: 1 minute
+- 59 seconds: 1 minute
+- 60 seconds: 1 minute
+- 61 seconds: 2 minutes
+
+This confirms the installed function's boundary behavior in the isolated
+harness. It is not a full authenticated-client restart/recovery test against
+a live openNDS daemon. The patch remains proposed and has not been merged
+upstream.
