@@ -220,15 +220,35 @@ static int process_is_tx_low(pid_t pid)
     return strcmp(name, "tx_low") == 0;
 }
 
-static int read_pid(void)
+static int read_numeric_pid_file(const char *path)
 {
     FILE *fp;
+    struct stat st;
+    int fd;
     long pid;
-    int c;
+    int ch;
 
-    fp = fopen(PID_FILE, "r");
-    if (!fp)
+    fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0)
         return -1;
+
+    if (fstat(fd, &st) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
+        return -1;
+    }
+
+    fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        return -1;
+    }
 
     if (fscanf(fp, "%ld", &pid) != 1 ||
         pid <= 1 || pid > 2147483647L) {
@@ -237,17 +257,22 @@ static int read_pid(void)
     }
 
     do {
-        c = fgetc(fp);
-    } while (c == ' ' || c == '\t' ||
-             c == '\r' || c == '\n');
+        ch = fgetc(fp);
+    } while (ch == ' ' || ch == '\\t' ||
+             ch == '\\r' || ch == '\\n');
 
-    if (c != EOF) {
+    if (ch != EOF) {
         fclose(fp);
         return -1;
     }
 
     fclose(fp);
     return (int)pid;
+}
+
+static int read_pid(void)
+{
+    return read_numeric_pid_file(PID_FILE);
 }
 
 static int create_pid_file(void)
@@ -321,22 +346,7 @@ static int create_pid_file(void)
 
 static int read_ready_pid(void)
 {
-    FILE *fp;
-    long pid;
-    char extra;
-
-    fp = fopen(READY_FILE, "r");
-    if (!fp)
-        return -1;
-
-    if (fscanf(fp, "%ld %c", &pid, &extra) != 1 ||
-        pid <= 1 || pid > 2147483647L) {
-        fclose(fp);
-        return -1;
-    }
-
-    fclose(fp);
-    return (int)pid;
+    return read_numeric_pid_file(READY_FILE);
 }
 
 static int create_ready_file(void)
@@ -364,19 +374,10 @@ static int create_ready_file(void)
 
 static void remove_ready_file(void)
 {
-    FILE *fp;
-    long pid;
-    char extra;
+    int pid = read_ready_pid();
 
-    fp = fopen(READY_FILE, "r");
-    if (!fp)
-        return;
-
-    if (fscanf(fp, "%ld %c", &pid, &extra) == 1 &&
-        pid == (long)getpid())
-        unlink(READY_FILE);
-
-    fclose(fp);
+    if (pid == (int)getpid())
+        (void)unlink(READY_FILE);
 }
 
 static void remove_pid_file(void)
