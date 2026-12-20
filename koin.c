@@ -275,6 +275,16 @@ invalid:
     return -1;
 }
 
+/* Return 1 for a byte, 0 for EOF, 2 for retryable conditions, -1 for fatal errors. */
+static int read_serial_byte(int fd, unsigned char *data)
+{
+    ssize_t n = read(fd, data, 1);
+    if (n == 1) return 1;
+    if (n == 0) return 0;
+    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) return 2;
+    return -1;
+}
+
 /* Return zero for an unknown/disabled pulse count; never guess a denomination. */
 static long long nominal_for_pulses(const Config *c, int pulsa)
 {
@@ -1054,37 +1064,51 @@ int main(void)
     };
 
     int pulsa = 0;
+    int serial_putus = 0;
     long long terakhir = 0;
 
     while (berjalan) {
 
+        if (serial_putus && pulsa == 0)
+            break;
+
+        /* fd=-1 makes poll sleep for the debounce interval after disconnect. */
+        pfd.fd = serial_putus ? -1 : fd;
         int hasil = poll(&pfd, 1, 50);
 
         if (hasil < 0) {
             if (errno == EINTR)
                 continue;
-
             perror("poll");
-            break;
+            serial_putus = 1;
         }
 
-        if (hasil > 0) {
+        if (hasil > 0 && !serial_putus) {
+            short events = pfd.revents;
 
-            if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-                fprintf(stderr, "Koneksi serial terputus\n");
-                break;
-            }
-
-            if (pfd.revents & POLLIN) {
-
+            /* Drain readable bytes before treating combined POLLIN|POLLHUP as loss. */
+            if (events & POLLIN) {
                 unsigned char data;
+                int read_result = read_serial_byte(fd, &data);
 
-                if (read(fd, &data, 1) == 1 &&
-                    data == 0x00) {
-
-                    pulsa++;
-                    terakhir = waktu_ms();
+                if (read_result == 1) {
+                    if (data == 0x00) {
+                        pulsa++;
+                        terakhir = waktu_ms();
+                    }
+                } else if (read_result == 0) {
+                    fprintf(stderr, "Koneksi serial ditutup (EOF).\\n");
+                    serial_putus = 1;
+                } else if (read_result < 0) {
+                    perror("Gagal membaca serial");
+                    serial_putus = 1;
+                } else if (events & (POLLERR | POLLHUP | POLLNVAL)) {
+                    fprintf(stderr, "Koneksi serial terputus.\\n");
+                    serial_putus = 1;
                 }
+            } else if (events & (POLLERR | POLLHUP | POLLNVAL)) {
+                fprintf(stderr, "Koneksi serial terputus.\\n");
+                serial_putus = 1;
             }
         }
 

@@ -46,6 +46,25 @@ static void expect_sequence(Config *cfg, const char *content,
           (expected_result != 0 || id == expected_id), message);
 }
 
+static void test_serial_read_result(void)
+{
+    int pipefd[2] = {-1, -1};
+    unsigned char data = 0xff;
+    CHECK(pipe(pipefd) == 0, "create isolated serial-read pipe");
+    if (pipefd[0] < 0 || pipefd[1] < 0) return;
+
+    CHECK(write(pipefd[1], "\\0", 1) == 1,
+          "write one pulse byte to isolated pipe");
+    CHECK(read_serial_byte(pipefd[0], &data) == 1 && data == 0x00,
+          "serial reader returns a received zero pulse byte");
+    close(pipefd[1]);
+    CHECK(read_serial_byte(pipefd[0], &data) == 0,
+          "serial reader reports EOF instead of silently ignoring disconnect");
+    close(pipefd[0]);
+    CHECK(read_serial_byte(-1, &data) == -1,
+          "serial reader reports a fatal descriptor error");
+}
+
 static void test_pulse_denomination(void)
 {
     Config cfg;
@@ -313,6 +332,7 @@ static void test_durable_event_intent_post_append(Config *cfg)
 int main(void)
 {
     mkdir("test-runtime", 0700);
+    test_serial_read_result();
     test_pulse_denomination();
     test_event_tail_recovery();
 
