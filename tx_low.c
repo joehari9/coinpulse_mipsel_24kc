@@ -21,7 +21,9 @@
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
 #define PID_FILE "/var/run/tx_low.pid"
+#ifndef READY_FILE
 #define READY_FILE "/var/run/tx_low.ready"
+#endif
 #define RESTART_REQUEST_FILE "/var/run/tx_low.restart_request"
 #define RESTART_ACK_FILE "/var/run/tx_low.restart_ack"
 #define RESTART_LOCK_FILE "/var/run/tx_low.restart_lock"
@@ -189,14 +191,27 @@ static void release_lifecycle_lock(int fd)
     close(fd);
 }
 
+#ifndef TX_LOW_IOCTL_CALL
+#define TX_LOW_IOCTL_CALL ioctl
+#endif
+
 static int set_tx_break(int fd)
 {
-    return ioctl(fd, TIOCSBRK);
+    return TX_LOW_IOCTL_CALL(fd, TIOCSBRK);
 }
 
 static int clear_tx_break(int fd)
 {
-    return ioctl(fd, TIOCCBRK);
+    return TX_LOW_IOCTL_CALL(fd, TIOCCBRK);
+}
+
+static int clear_break_and_remove_ready(int fd)
+{
+    if (clear_tx_break(fd) < 0)
+        return -1;
+
+    remove_ready_file();
+    return 0;
 }
 
 static int process_is_tx_low(pid_t pid)
@@ -954,7 +969,7 @@ int main(int argc, char *argv[])
         }
     }
 
-    int clear_result = clear_tx_break(fd);
+    int clear_result = clear_break_and_remove_ready(fd);
 
     if (clear_result < 0) {
         perror("CRITICAL: gagal mengembalikan TX ke kondisi normal");
@@ -965,7 +980,6 @@ int main(int argc, char *argv[])
     else {
         printf("TXD kembali ke kondisi idle.\n");
         fflush(stdout);
-        remove_ready_file();
     }
 
     if (close(fd) < 0) {
