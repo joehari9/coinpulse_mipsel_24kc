@@ -403,9 +403,9 @@ static int baca_sequence(const Config *c, long long *id)
 {
     *id = 0;
 
-    FILE *f = fopen(c->seq_file, "r");
+    int fd = open(c->seq_file, O_RDONLY | O_NOFOLLOW);
 
-    if (!f) {
+    if (fd < 0) {
         /*
          * Sequence yang hilang tidak boleh dianggap sebagai instalasi
          * pertama: ID yang pernah direservasi mungkin sudah hilang.
@@ -413,10 +413,33 @@ static int baca_sequence(const Config *c, long long *id)
          */
         if (errno == ENOENT)
             fprintf(stderr,
-                    "Sequence tidak ditemukan; provisioning diperlukan\n");
-
+                    "Sequence tidak ditemukan; provisioning diperlukan\\n");
         else
             perror("Gagal membaca sequence");
+        return -1;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        perror("Gagal memeriksa sequence");
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
+        fprintf(stderr, "Sequence bukan regular file\\n");
+        return -1;
+    }
+
+    FILE *f = fdopen(fd, "r");
+    if (!f) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        perror("Gagal membuka stream sequence");
         return -1;
     }
 
