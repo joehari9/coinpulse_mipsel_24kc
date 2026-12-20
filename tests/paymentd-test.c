@@ -294,11 +294,13 @@ static void test_socket_cleanup_requires_owned_inode(void)
     remove_if_present(SOCKET_FILE);
     CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0,
           "bind owned socket fixture");
+    CHECK(capture_owned_socket_path() == 0,
+          "capture filesystem inode of the newly bound socket");
 
     CHECK(unlink(SOCKET_FILE) == 0,
           "simulate socket pathname being replaced after bind");
     write_text(SOCKET_FILE, "KEEP\\n");
-    CHECK(remove_owned_socket_path(fd) < 0,
+    CHECK(remove_owned_socket_path() < 0,
           "owned-socket cleanup refuses a replaced pathname");
     CHECK(lstat(SOCKET_FILE, &st) == 0 && S_ISREG(st.st_mode),
           "owned-socket cleanup preserves replacement regular file");
@@ -313,7 +315,9 @@ static void test_socket_cleanup_requires_owned_inode(void)
         return;
     CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0,
           "bind fresh owned socket fixture after removing replacement");
-    CHECK(remove_owned_socket_path(fd) == 0,
+    CHECK(capture_owned_socket_path() == 0,
+          "capture filesystem inode of the fresh socket");
+    CHECK(remove_owned_socket_path() == 0,
           "owned-socket cleanup removes the exact socket inode it owns");
     CHECK(lstat(SOCKET_FILE, &st) < 0 && errno == ENOENT,
           "owned socket pathname is absent after safe cleanup");
