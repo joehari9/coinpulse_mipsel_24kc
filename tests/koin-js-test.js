@@ -271,7 +271,7 @@ async function finish() {
 
     // Guard the JavaScript test fixture against accidental ThemeSpec ID drift.
     const theme = fs.readFileSync("theme_wifi_koin.sh", "utf8");
-    assert.match(theme, /case "\$PAYMENT_ACTIVE:\$PAYMENT_COMMITTED" in[\\s\\S]*?1:0\\|0:1\\) SESSION_VISIBLE=1/,
+    assert.match(theme, /case "\$PAYMENT_ACTIVE:\$PAYMENT_COMMITTED" in[\s\S]*?1:0\|0:1\) SESSION_VISIBLE=1/,
         "ThemeSpec must restore the payment panel for active sessions and pending committed payments");
     assert.match(theme, /id="connectForm"/,
         "ThemeSpec must render the connectForm used by koin.js");
