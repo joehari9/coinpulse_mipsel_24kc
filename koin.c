@@ -275,7 +275,7 @@ invalid:
     return -1;
 }
 
-/* Return 1 for a byte, 0 for EOF, 2 for retryable conditions, -1 for fatal errors. */
+/* Return 1 for a byte, 0 for EOF, 2 for EINTR, 3 for would-block, -1 for fatal errors. */
 static int read_serial_byte(int fd, unsigned char *data)
 {
     ssize_t n = read(fd, data, 1);
