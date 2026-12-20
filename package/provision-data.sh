@@ -43,7 +43,7 @@ fi
 command -v pidof >/dev/null 2>&1 ||
     fail "pidof tidak tersedia; tidak bisa memastikan daemon berhenti."
 
-for daemon in koin paymentd statusd; do
+for daemon in koin paymentd statusd tx_low; do
     if pidof "$daemon" >/dev/null 2>&1; then
         fail "daemon $daemon masih berjalan; hentikan melalui prosedur maintenance sebelum provisioning."
     fi
