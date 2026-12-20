@@ -67,6 +67,16 @@ static void test_break_clear_controls_ready_marker(void)
           "successful TIOCCBRK completes shutdown cleanup");
     CHECK(access(READY_FILE, F_OK) < 0 && errno == ENOENT,
           "successful TIOCCBRK removes READY marker");
+
+    CHECK(mkdir(READY_FILE, 0700) == 0,
+          "create invalid READY object for cleanup failure test");
+    test_ioctl_result = 0;
+    CHECK(clear_break_and_remove_ready(-1) < 0,
+          "READY marker cleanup failure reports shutdown failure");
+    CHECK(access(READY_FILE, F_OK) == 0,
+          "failed READY cleanup preserves the unsafe marker");
+    CHECK(rmdir(READY_FILE) == 0,
+          "remove simulated invalid READY object");
 }
 
 static void test_lifecycle_lock_rejects_unsafe_paths(void)
