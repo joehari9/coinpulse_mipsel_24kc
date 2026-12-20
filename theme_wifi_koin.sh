@@ -70,6 +70,21 @@ payment_ack() {
     return 1
 }
 
+payment_client_is_authenticated() {
+    [ -n "$clientmac" ] || return 1
+
+    CLIENT_STATE_JSON=$(
+        /usr/bin/ndsctl json "$clientmac" 2>/dev/null
+    ) || return 1
+
+    CLIENT_STATE=$(
+        printf '%s' "$CLIENT_STATE_JSON" |
+        jsonfilter -e '@.state' 2>/dev/null
+    )
+
+    [ "$CLIENT_STATE" = "Authenticated" ]
+}
+
 landing_page() {
     originurl=$(printf "${originurl//%/\\x}")
     gatewayurl=$(printf "${gatewayurl//%/\\x}")
@@ -119,7 +134,13 @@ landing_page() {
 
     quotas="$session_length $upload_rate $download_rate $upload_quota $download_quota"
 
-    auth_log
+    # Klien yang sudah authenticated tidak perlu menjalankan ndsctl auth lagi.
+    # Lewati auth_log agar ACK yang tertunda dapat dicoba ulang dengan aman.
+    if payment_client_is_authenticated; then
+        ndsstatus="authenticated"
+    else
+        auth_log
+    fi
 
     if [ "$ndsstatus" = "authenticated" ]; then
         if [ "$PAYMENT_COMMITTED" = "1" ]; then
@@ -132,8 +153,8 @@ landing_page() {
             show_redirect_loader "Internet berhasil diaktifkan" "Menyiapkan koneksi internet..."
         fi
     else
-        # COMMIT tetap tersimpan. Saat kembali ke portal, tombol yang sama
-        # dapat dipakai untuk mengulang autentikasi tanpa memotong saldo lagi.
+        # COMMIT tetap tersimpan. Tombol yang sama dapat dicoba kembali:
+        # auth_log untuk klien preauthenticated, atau ACK ulang jika sudah authenticated.
         show_redirect_loader "Login belum berhasil" "Silakan coba hubungkan kembali..."
     fi
     exit 0
