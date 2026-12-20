@@ -44,7 +44,7 @@ if [ -n "$lib" ]; then
     : > "$tmp/log/binauthlog.log"
 
     # Extract only the function under test from the patched upstream source.
-    awk '$1 == "auth_restore" && $2 == "()" && $3 == "{" { copying=1 } copying { print } copying && $0 == "}" { exit }' "$lib" > "$tmp/auth_restore.sh"
+    awk '/^auth_restore/ { copying=1 } copying { print } copying && /^}/ { exit }' "$lib" > "$tmp/auth_restore.sh"
     if ! grep -q '^auth_restore ()' "$tmp/auth_restore.sh"; then
         echo "FAIL: could not extract auth_restore() from $lib" >&2
         exit 1
