@@ -202,7 +202,37 @@ local ok, failure = pcall(function()
     assert(reconnected:find("event: status", 1, true),
         "reconnected client received an unexpected frame")
 
-    print("PASS: no-client idle, initial event, change notification, readiness filtering, heartbeat, statusd recovery, disconnect cleanup, reconnect")
+    -- A browser EventSource retries after the SSE process restarts. The
+    -- integration test models the new TCP connection and verifies that a
+    -- fresh server sends the current snapshot immediately.
+    client:close()
+    client = nil
+    stop(sse_pid)
+    sse_pid = nil
+    wait_for(function()
+        local c = socket.tcp()
+        c:settimeout(0.1)
+        local connected = c:connect("127.0.0.1", port)
+        c:close()
+        return not connected
+    end, 3, "old SSE server did not stop")
+
+    sse_pid = spawn(server_command)
+    wait_for(function()
+        local c = socket.tcp()
+        c:settimeout(0.1)
+        local connected = c:connect("127.0.0.1", port)
+        c:close()
+        return connected == 1
+    end, 3, "restarted SSE server did not listen")
+
+    client = connect_sse()
+    local after_restart = assert(next_frame(client, 3),
+        "new SSE server did not send an initial status event")
+    assert(after_restart:find('data: {"changed":true}', 1, true),
+        "restarted SSE server did not send the current snapshot notification")
+
+    print("PASS: no-client idle, initial event, change notification, readiness filtering, heartbeat, statusd recovery, disconnect cleanup, client reconnect, SSE server restart recovery")
 end)
 
 if client then client:close() end
