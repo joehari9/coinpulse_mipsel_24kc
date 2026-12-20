@@ -258,8 +258,8 @@ static int read_numeric_pid_file(const char *path)
 
     do {
         ch = fgetc(fp);
-    } while (ch == ' ' || ch == '\\t' ||
-             ch == '\\r' || ch == '\\n');
+    } while (ch == ' ' || ch == '\${ch}' ||
+             ch == '\${ch}' || ch == '\${ch}');
 
     if (ch != EOF) {
         fclose(fp);
