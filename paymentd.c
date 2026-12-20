@@ -1158,11 +1158,15 @@ static int validate_sequence_floor(unsigned long long last_event_id,
         fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\n");
         return -1;
     }
-    if (fstat(sequence_fd, &sequence_st) < 0 ||
-        !S_ISREG(sequence_st.st_mode)) {
+    if (fstat(sequence_fd, &sequence_st) < 0) {
         int saved_errno = errno;
         close(sequence_fd);
-        errno = saved_errno ? saved_errno : EINVAL;
+        errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(sequence_st.st_mode)) {
+        close(sequence_fd);
+        errno = EINVAL;
         fprintf(stderr, "Event sequence bukan regular file; antrean ditahan.\n");
         return -1;
     }
