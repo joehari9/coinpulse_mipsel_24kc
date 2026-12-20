@@ -60,6 +60,44 @@ static void write_pid_marker(const char *path, pid_t pid)
     }
 }
 
+static void test_wait_helper_handles_signal_during_wait(void)
+{
+    pid_t child;
+    int status;
+    struct timespec pause = {0, 100000000L};
+
+    CHECK(install_signal_handlers() == 0,
+          "install TX_LOW signal handlers for wait test");
+    stop_requested = 0;
+    restart_requested = 0;
+
+    child = fork();
+    CHECK(child >= 0, "fork signal-during-wait fixture");
+    if (child < 0)
+        return;
+
+    if (child == 0) {
+        nanosleep(&pause, NULL);
+        if (kill(getppid(), SIGUSR1) < 0)
+            _exit(2);
+        _exit(0);
+    }
+
+    CHECK(wait_for_signal_or_tick() == 1,
+          "pselect wait returns promptly when SIGUSR1 arrives");
+    CHECK(restart_requested,
+          "SIGUSR1 received during wait sets restart request flag");
+    CHECK(waitpid(child, &status, 0) == child,
+          "wait for signal-during-wait fixture");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "signal-during-wait fixture exits successfully");
+
+    restart_requested = 0;
+    stop_requested = 0;
+    CHECK(wait_for_signal_or_tick() == 0,
+          "wait helper reports a normal one-second timer tick");
+}
+
 static void test_readiness_requires_matching_worker_markers(void)
 {
     (void)unlink(PID_FILE);
@@ -312,6 +350,7 @@ int main(void)
         return 2;
     }
 
+    test_wait_helper_handles_signal_during_wait();
     test_readiness_requires_matching_worker_markers();
     test_break_clear_controls_ready_marker();
     test_lifecycle_lock_rejects_unsafe_paths();
