@@ -1880,8 +1880,8 @@ static int setup_socket(void)
 
     if (listen(fd, 4) < 0) {
         perror("Gagal listen socket");
+        (void)remove_owned_socket_path(fd);
         close(fd);
-        unlink(SOCKET_FILE);
         return -1;
     }
 
@@ -1890,8 +1890,8 @@ static int setup_socket(void)
     if (flags < 0 ||
         fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
         perror("Gagal mengatur socket nonblocking");
+        (void)remove_owned_socket_path(fd);
         close(fd);
-        unlink(SOCKET_FILE);
         return -1;
     }
 
