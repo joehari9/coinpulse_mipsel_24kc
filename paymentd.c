@@ -1148,13 +1148,27 @@ static int parse_event(
 static int validate_sequence_floor(unsigned long long last_event_id,
                                    unsigned long long *sequence_out)
 {
-    FILE *fp = fopen(SEQ_FILE, "r");
+    int sequence_fd = open(SEQ_FILE, O_RDONLY | O_NOFOLLOW);
     char line[64];
     char *end;
     unsigned long long sequence;
+    struct stat sequence_st;
 
+    if (sequence_fd < 0) {
+        fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\\n");
+        return -1;
+    }
+    if (fstat(sequence_fd, &sequence_st) < 0 ||
+        !S_ISREG(sequence_st.st_mode)) {
+        int saved_errno = errno;
+        close(sequence_fd);
+        errno = saved_errno ? saved_errno : EINVAL;
+        fprintf(stderr, "Event sequence bukan regular file; antrean ditahan.\\n");
+        return -1;
+    }
+    FILE *fp = fdopen(sequence_fd, "r");
     if (!fp) {
-        fprintf(stderr, "Event sequence tidak tersedia; antrean ditahan.\n");
+        close(sequence_fd);
         return -1;
     }
 
@@ -1539,12 +1553,23 @@ static int process_pending(void)
 
                 int badfd = open(
                     BAD_FILE,
-                    O_WRONLY | O_CREAT | O_APPEND,
+                    O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW,
                     0600
                 );
 
                 if (badfd < 0) {
                     perror("Membuka file karantina");
+                    result = -1;
+                    break;
+                }
+
+                struct stat bad_st;
+                if (fstat(badfd, &bad_st) < 0 ||
+                    !S_ISREG(bad_st.st_mode)) {
+                    int saved_errno = errno;
+                    close(badfd);
+                    errno = saved_errno ? saved_errno : EINVAL;
+                    fprintf(stderr, "File karantina bukan regular file; pending ditahan.\\n");
                     result = -1;
                     break;
                 }
