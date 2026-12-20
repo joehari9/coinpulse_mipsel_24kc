@@ -24,6 +24,7 @@ static int test_pidfd_open_errno;
 static int test_pidfd_send_errno;
 static int test_pidfd_send_calls;
 static int test_pidfd_fd_valid;
+static int test_pidfd_last_fd = -1;
 #define TX_LOW_IOCTL_CALL test_tx_low_ioctl
 #define TX_LOW_PIDFD_OPEN_CALL test_pidfd_open_call
 #define TX_LOW_PIDFD_SEND_SIGNAL_CALL test_pidfd_send_signal_call
@@ -49,6 +50,7 @@ static long test_pidfd_open_call(pid_t pid, unsigned int flags)
         return -1;
     }
     fd = open("/dev/null", O_RDONLY);
+    test_pidfd_last_fd = fd;
     return (long)fd;
 }
 
@@ -416,6 +418,9 @@ static void test_pidfd_signal_fails_closed(void)
           "pidfd_open receives the expected PID and flags");
     CHECK(test_pidfd_signal == SIGUSR1 && test_pidfd_send_calls == 1,
           "pidfd_send_signal receives the requested signal");
+    errno = 0;
+    CHECK(fcntl(test_pidfd_last_fd, F_GETFD) < 0 && errno == EBADF,
+          "pidfd descriptor closes after successful signal delivery");
 
     test_pidfd_open_errno = ENOSYS;
     test_pidfd_send_calls = 0;
@@ -431,6 +436,9 @@ static void test_pidfd_signal_fails_closed(void)
           "pidfd_send_signal failure is propagated");
     CHECK(test_pidfd_send_calls == 1,
           "pidfd signal failure does not trigger a fallback");
+    errno = 0;
+    CHECK(fcntl(test_pidfd_last_fd, F_GETFD) < 0 && errno == EBADF,
+          "pidfd descriptor closes after failed signal delivery");
 
     test_pidfd_send_errno = 0;
     write_pid_marker(READY_FILE, getpid() + 1);
@@ -439,6 +447,9 @@ static void test_pidfd_signal_fails_closed(void)
           "changed READY identity rejects pidfd signal");
     CHECK(test_pidfd_send_calls == 0,
           "identity mismatch prevents pidfd signal delivery");
+    errno = 0;
+    CHECK(fcntl(test_pidfd_last_fd, F_GETFD) < 0 && errno == EBADF,
+          "pidfd descriptor closes after identity mismatch");
 
     (void)unlink(PID_FILE);
     (void)unlink(READY_FILE);
