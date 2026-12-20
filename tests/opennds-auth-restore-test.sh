@@ -44,7 +44,7 @@ if [ -n "$lib" ]; then
     : > "$tmp/log/binauthlog.log"
 
     # Extract only the function under test from the patched upstream source.
-    awk '/^auth_restore \\(\\) \\{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$lib" > "$tmp/auth_restore.sh"
+    awk '$1 == "auth_restore" && $2 == "()" && $3 == "{" { copying=1 } copying { print } copying && $0 == "}" { exit }' "$lib" > "$tmp/auth_restore.sh"
     if ! grep -q '^auth_restore ()' "$tmp/auth_restore.sh"; then
         echo "FAIL: could not extract auth_restore() from $lib" >&2
         exit 1
@@ -85,7 +85,11 @@ STUB
         expected=$2
         rm -f "$TEST_MOUNT"/ndscids/preemptive_auth/*
         printf 'YWJj=%s\n' "$((100000 + remaining))" > "$TEST_LOG/authlog.log"
+        set +e
         auth_restore
+        restore_rc=$?
+        set -e
+        [ "$restore_rc" -eq 0 ] || { echo "FAIL: auth_restore exited $restore_rc"; exit 1; }
         count=$(find "$TEST_MOUNT/ndscids/preemptive_auth" -type f | wc -l | tr -d ' ')
         if [ "$expected" = "SKIP" ]; then
             [ "$count" -eq 0 ] || { echo "FAIL: expired session created a preemptive auth entry"; exit 1; }
