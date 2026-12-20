@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 
 static int test_worker_ready;
+static int test_fail_tx_low_stop;
 static int test_fail_rename;
 static int test_fail_pending_unlink;
 static int test_fail_directory_fsync;
@@ -73,6 +74,10 @@ static int paymentd_test_system(const char *command)
 
     if (strstr(command, "--stop") ||
         strcmp(command, TX_LOW_STOP) == 0) {
+        if (test_fail_tx_low_stop) {
+            test_fail_tx_low_stop = 0;
+            return 256;
+        }
         test_worker_ready = 0;
         return 0;
     }
@@ -181,6 +186,7 @@ static void reset_runtime(void)
     write_text(SEQ_FILE, "0\n");
     write_text(STATE_GUARD_FILE, "OPEN____");
     test_worker_ready = 1;
+    test_fail_tx_low_stop = 0;
     test_fail_rename = 0;
     test_fail_pending_unlink = 0;
     test_fail_directory_fsync = 0;
@@ -1076,6 +1082,45 @@ static void test_commit_ack_idempotency(void)
           "repeated COMMIT returns the existing committed payment");
 }
 
+static void test_commit_stop_failure_can_retry_without_duplicate_charge(void)
+{
+    PaymentState state = active_fixture();
+    char response[512];
+
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare paid session before TX_LOW STOP failure retry test");
+
+    test_fail_tx_low_stop = 1;
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "tx_low_stop_failed") != NULL &&
+          strstr(response, "\"committed\":1") != NULL,
+          "COMMIT reports STOP failure while preserving committed payment");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 1 && loaded.paid_amount == 500 &&
+          loaded.balance == 0,
+          "STOP failure does not roll back or duplicate the committed balance");
+
+    long long original_committed_at = loaded.committed_at;
+    long long original_expires_at = loaded.expires_at;
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "already_committed") != NULL &&
+          strstr(response, "\"committed\":1") != NULL,
+          "COMMIT retry rechecks STOP and reuses the pending payment");
+
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 1 && loaded.paid_amount == 500 &&
+          loaded.balance == 0 &&
+          loaded.committed_at == original_committed_at &&
+          loaded.expires_at == original_expires_at &&
+          test_worker_ready == 0,
+          "successful STOP retry preserves amount and expiry without recharging");
+}
+
 static void test_ack_reports_uncertain_state_sync(void)
 {
     PaymentState state = active_fixture();
@@ -1505,6 +1550,9 @@ int main(void)
     test_cancel_does_not_restart_after_uncertain_state_sync();
     test_commit_stops_worker_after_uncertain_state_sync();
     test_commit_ack_idempotency();
+    reset_runtime();
+    test_commit_stop_failure_can_retry_without_duplicate_charge();
+    reset_runtime();
     test_ack_reports_uncertain_state_sync();
 
     reset_runtime();
