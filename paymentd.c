@@ -412,10 +412,15 @@ static int open_lock_file(const char *path)
 
     if (fd < 0)
         return -1;
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) < 0) {
         int saved_errno = errno;
         close(fd);
-        errno = saved_errno ? saved_errno : EINVAL;
+        errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
         return -1;
     }
     return fd;
