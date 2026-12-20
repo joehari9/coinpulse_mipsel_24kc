@@ -395,6 +395,24 @@ static void test_missing_state_fails_closed(void)
           "missing payment state is not silently recreated");
 }
 
+static void test_state_file_symlink_is_not_followed(void)
+{
+    PaymentState loaded;
+    const char *target = "test-runtime/state-file-target";
+
+    write_text(target,
+        "{\\"active\\":0,\\"balance\\":0,\\"last_event_id\\":0,"
+        "\\"started_at\\":0,\\"expires_at\\":0,\\"coin_deadline\\":0,"
+        "\\"owner_ip\\":\\"-\\",\\"owner_mac\\":\\"-\\","
+        "\\"committed\\":0,\\"paid_amount\\":0,\\"committed_at\\":0}\\n");
+    CHECK(symlink("state-file-target", STATE_FILE) == 0,
+          "prepare symlink at the payment state path");
+    CHECK(load_state(&loaded) < 0,
+          "payment state reader rejects a symlink without following it");
+    CHECK(exists(target),
+          "payment state symlink target remains untouched after rejection");
+}
+
 static void test_balance_invariant(void)
 {
     PaymentState state = active_fixture();
@@ -1137,6 +1155,9 @@ int main(void)
 
     reset_runtime();
     test_missing_state_fails_closed();
+
+    reset_runtime();
+    test_state_file_symlink_is_not_followed();
 
     reset_runtime();
     test_balance_invariant();
