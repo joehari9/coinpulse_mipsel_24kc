@@ -279,6 +279,40 @@ static void test_socket_path_rejects_unsafe_objects(void)
     remove_if_present(target);
 }
 
+static void test_socket_cleanup_requires_owned_inode(void)
+{
+    struct sockaddr_un addr;
+    struct stat st;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(fd >= 0, "create socket descriptor for owned-inode cleanup test");
+    if (fd < 0)
+        return;
+
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", SOCKET_FILE);
+    remove_if_present(SOCKET_FILE);
+    CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0,
+          "bind owned socket fixture");
+
+    CHECK(unlink(SOCKET_FILE) == 0,
+          "simulate socket pathname being replaced after bind");
+    write_text(SOCKET_FILE, "KEEP\\n");
+    CHECK(remove_owned_socket_path(fd) < 0,
+          "owned-socket cleanup refuses a replaced pathname");
+    CHECK(lstat(SOCKET_FILE, &st) == 0 && S_ISREG(st.st_mode),
+          "owned-socket cleanup preserves replacement regular file");
+
+    remove_if_present(SOCKET_FILE);
+    CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0,
+          "rebind owned socket fixture after removing replacement");
+    CHECK(remove_owned_socket_path(fd) == 0,
+          "owned-socket cleanup removes the exact socket inode it owns");
+    CHECK(lstat(SOCKET_FILE, &st) < 0 && errno == ENOENT,
+          "owned socket pathname is absent after safe cleanup");
+    close(fd);
+}
+
 static void test_lock_file_rejects_unsafe_objects(void)
 {
     const char *path = "test-runtime/lock-path";
@@ -1232,6 +1266,7 @@ int main(void)
     reset_runtime();
     test_event_queue_rejects_symlinks();
     test_socket_path_rejects_unsafe_objects();
+    test_socket_cleanup_requires_owned_inode();
 
     reset_runtime();
     test_intent_blocks_payment_queue();
