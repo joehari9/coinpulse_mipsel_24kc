@@ -1074,7 +1074,7 @@ int main(void)
     long long terakhir = 0;
 
     /* Finish debouncing any already-read pulses during orderly shutdown. */
-    while (berjalan || pulsa > 0) {
+    while (continue_pulse_loop(berjalan, pulsa)) {
 
         if (serial_putus && pulsa == 0)
             break;
