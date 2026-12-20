@@ -169,6 +169,8 @@ static void reset_runtime(void)
     remove_if_present("test-runtime/payment-session.json.tmp");
     remove_if_present("test-runtime/state-temp-target");
     remove_if_present("test-runtime/state-file-target");
+    remove_if_present("test-runtime/sequence-target");
+    remove_if_present("test-runtime/bad-target");
     remove_if_present("test-runtime/pending-target");
     remove_if_present("test-runtime/event-target");
     remove_if_present(LOCK_FILE);
@@ -771,6 +773,40 @@ static void test_missing_sequence_fails_closed(void)
           "pending queue is retained when sequence is missing");
 }
 
+static void test_sequence_symlink_is_rejected(void)
+{
+    const char *target = "test-runtime/sequence-target";
+    remove_if_present(SEQ_FILE);
+    remove_if_present(target);
+    write_text(target, "0\\n");
+    CHECK(symlink("sequence-target", SEQ_FILE) == 0,
+          "prepare sequence symlink fixture");
+    CHECK(validate_sequence_floor(0, NULL) < 0,
+          "sequence reader rejects symlink without following it");
+    CHECK(exists(target),
+          "sequence symlink target remains untouched");
+}
+
+static void test_quarantine_symlink_is_rejected(void)
+{
+    const char *target = "test-runtime/bad-target";
+    long long now = (long long)time(NULL);
+    char tail[160];
+    remove_if_present(BAD_FILE);
+    remove_if_present(target);
+    write_text(target, "KEEP\\n");
+    CHECK(symlink("bad-target", BAD_FILE) == 0,
+          "prepare quarantine symlink fixture");
+    snprintf(tail, sizeof(tail),
+             "{\\\"id\\\":4,\\\"time\\\":%lld,\\\"nominal\\\":500",
+             now);
+    write_text(PENDING_FILE, tail);
+    CHECK(process_pending() < 0,
+          "quarantine writer rejects symlink without following it");
+    CHECK(exists(PENDING_FILE) && exists(target),
+          "pending tail and quarantine symlink target remain intact");
+}
+
 static void test_invalid_denomination(void)
 {
     long long now = (long long)time(NULL);
@@ -1188,6 +1224,12 @@ int main(void)
     test_missing_sequence_fails_closed();
     test_sequence_file_is_canonical();
     test_pending_id_cannot_exceed_sequence();
+
+    reset_runtime();
+    test_sequence_symlink_is_rejected();
+
+    reset_runtime();
+    test_quarantine_symlink_is_rejected();
 
     reset_runtime();
     test_invalid_denomination();
