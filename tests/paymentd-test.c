@@ -168,6 +168,7 @@ static void reset_runtime(void)
     remove_if_present(STATE_GUARD_FILE);
     remove_if_present("test-runtime/payment-session.json.tmp");
     remove_if_present("test-runtime/state-temp-target");
+    remove_if_present("test-runtime/state-file-target");
     remove_if_present("test-runtime/pending-target");
     remove_if_present("test-runtime/event-target");
     remove_if_present(LOCK_FILE);
@@ -400,6 +401,8 @@ static void test_state_file_symlink_is_not_followed(void)
     PaymentState loaded;
     const char *target = "test-runtime/state-file-target";
 
+    remove_if_present(STATE_FILE);
+    remove_if_present(target);
     write_text(target, "KEEP\\n");
     CHECK(symlink("state-file-target", STATE_FILE) == 0,
           "prepare symlink at the payment state path");
