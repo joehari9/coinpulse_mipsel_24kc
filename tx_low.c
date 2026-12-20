@@ -202,22 +202,22 @@ static int clear_tx_break(int fd)
 static int process_is_tx_low(pid_t pid)
 {
     char path[64];
-    char target[256];
-    char *name;
-    ssize_t len;
+    struct stat self_st;
+    struct stat target_st;
+
+    if (pid <= 1)
+        return 0;
+
+    if (stat("/proc/self/exe", &self_st) < 0)
+        return 0;
 
     snprintf(path, sizeof(path), "/proc/%ld/exe", (long)pid);
 
-    len = readlink(path, target, sizeof(target) - 1);
-    if (len < 0)
+    if (stat(path, &target_st) < 0)
         return 0;
 
-    target[len] = '\0';
-
-    name = strrchr(target, '/');
-    name = name ? name + 1 : target;
-
-    return strcmp(name, "tx_low") == 0;
+    return self_st.st_dev == target_st.st_dev &&
+           self_st.st_ino == target_st.st_ino;
 }
 
 static int read_numeric_pid_file(const char *path)
