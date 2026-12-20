@@ -355,6 +355,19 @@
         if (connectForm) connectForm.addEventListener("submit", connectInternet);
         if (cancelButton) cancelButton.addEventListener("click", cancelSession);
 
+        // Tutup koneksi saat dokumen ditinggalkan, termasuk ketika masuk BFCache.
+        window.addEventListener("pagehide", function () {
+            stopEvents();
+        });
+        // Saat halaman dipulihkan dari BFCache, buat koneksi baru dan sinkronkan status.
+        window.addEventListener("pageshow", function (event) {
+            if (event.persisted && window.koinSessionActive &&
+                !window.koinPaymentInProgress) {
+                startEvents();
+                updateStatus();
+            }
+        });
+
         var sessionPanel = byId("sessionPanel");
         if (sessionPanel && sessionPanel.style.display !== "none") {
             startStatusUpdates();
