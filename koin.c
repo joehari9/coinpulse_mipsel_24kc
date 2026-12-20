@@ -1098,18 +1098,18 @@ int main(void)
                         terakhir = waktu_ms();
                     }
                 } else if (read_result == 0) {
-                    fprintf(stderr, "Koneksi serial ditutup (EOF).\\n");
+                    fprintf(stderr, "Koneksi serial ditutup (EOF).\n");
                     serial_putus = 1;
                 } else if (read_result < 0) {
                     perror("Gagal membaca serial");
                     serial_putus = 1;
                 } else if (read_result == 3 &&
                            (events & (POLLERR | POLLHUP | POLLNVAL))) {
-                    fprintf(stderr, "Koneksi serial terputus.\\n");
+                    fprintf(stderr, "Koneksi serial terputus.\n");
                     serial_putus = 1;
                 }
             } else if (events & (POLLERR | POLLHUP | POLLNVAL)) {
-                fprintf(stderr, "Koneksi serial terputus.\\n");
+                fprintf(stderr, "Koneksi serial terputus.\n");
                 serial_putus = 1;
             }
         }
