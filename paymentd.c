@@ -123,7 +123,7 @@ static int ready_lock_fd = -1;
 /* Acquired only after recovery and the control socket are both ready. */
 static int acquire_ready_lock(void)
 {
-    int fd = open(PAYMENTD_READY_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    int fd = open_lock_file(PAYMENTD_READY_LOCK_FILE);
     if (fd < 0)
         return -1;
     if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
@@ -144,7 +144,7 @@ static int acquire_ready_lock(void)
  */
 static int acquire_daemon_lock(void)
 {
-    int fd = open(DAEMON_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    int fd = open_lock_file(DAEMON_LOCK_FILE);
     if (fd < 0)
         return -1;
 
@@ -402,6 +402,23 @@ static int tx_low_restart_or_recover(void)
     }
 
     return 0;
+}
+
+/* Open persistent lock paths without following symlinks or accepting special files. */
+static int open_lock_file(const char *path)
+{
+    int fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    struct stat st;
+
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+        int saved_errno = errno;
+        close(fd);
+        errno = saved_errno ? saved_errno : EINVAL;
+        return -1;
+    }
+    return fd;
 }
 
 static int write_all(int fd, const char *data, size_t len)
@@ -1313,7 +1330,7 @@ static int rotate_queue_locked(void)
  */
 static int rotate_queue(void)
 {
-    int lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int lockfd = open_lock_file(LOCK_FILE);
 
     if (lockfd < 0)
         return -1;
@@ -1346,7 +1363,7 @@ static int rotate_queue(void)
 
 static int lock_payment_state(void)
 {
-    int fd = open(STATE_LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int fd = open_lock_file(STATE_LOCK_FILE);
 
     if (fd < 0)
         return -1;
@@ -1880,7 +1897,7 @@ static void handle_start(
     }
 
     /* Lock lifecycle selalu event queue -> payment state. */
-    event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    event_lockfd = open_lock_file(LOCK_FILE);
     if (event_lockfd < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,\"error\":\"event_lock_open_failed\"}\n");
@@ -2321,7 +2338,7 @@ static int flush_event_queue(void)
 
 static int expire_payment_session(void)
 {
-    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int event_lockfd = open_lock_file(LOCK_FILE);
     if (event_lockfd < 0) {
         fprintf(stderr, "Expiry: gagal membuka event lock.\n");
         return -1;
@@ -2551,7 +2568,7 @@ static int recover_tx_low(void)
  */
 static int ensure_active_tx_low(void)
 {
-    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int event_lockfd = open_lock_file(LOCK_FILE);
     int state_lockfd;
     int result = 0;
     int worker_ready;
@@ -2658,7 +2675,7 @@ static void handle_commit(
     }
 
     /* Event lock mencegah event koin masuk di tengah COMMIT. */
-    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int event_lockfd = open_lock_file(LOCK_FILE);
     if (event_lockfd < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
@@ -2970,7 +2987,7 @@ static void handle_cancel(
         return;
     }
 
-    int event_lockfd = open(LOCK_FILE, O_CREAT | O_RDWR, 0600);
+    int event_lockfd = open_lock_file(LOCK_FILE);
     if (event_lockfd < 0) {
         snprintf(response, response_size,
                  "{\"success\":false,\"error\":\"event_lock_failed\"}\n");
