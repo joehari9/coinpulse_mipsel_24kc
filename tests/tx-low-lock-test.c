@@ -15,7 +15,17 @@
 static int test_ioctl_result;
 static unsigned long test_ioctl_request;
 static int test_tx_low_ioctl(int fd, unsigned long request);
+static long test_pidfd_open_call(pid_t pid, unsigned int flags);
+static long test_pidfd_send_signal_call(int pidfd, int sig);
+static pid_t test_pidfd_target;
+static unsigned int test_pidfd_flags;
+static int test_pidfd_signal;
+static int test_pidfd_open_errno;
+static int test_pidfd_send_errno;
+static int test_pidfd_send_calls;
 #define TX_LOW_IOCTL_CALL test_tx_low_ioctl
+#define TX_LOW_PIDFD_OPEN_CALL test_pidfd_open_call
+#define TX_LOW_PIDFD_SEND_SIGNAL_CALL test_pidfd_send_signal_call
 #define main tx_low_program_main
 #include "../tx_low.c"
 #undef main
@@ -27,6 +37,30 @@ static int test_tx_low_ioctl(int fd, unsigned long request)
     if (test_ioctl_result < 0)
         errno = EIO;
     return test_ioctl_result;
+}
+static long test_pidfd_open_call(pid_t pid, unsigned int flags)
+{
+    int fd;
+    test_pidfd_target = pid;
+    test_pidfd_flags = flags;
+    if (test_pidfd_open_errno) {
+        errno = test_pidfd_open_errno;
+        return -1;
+    }
+    fd = open("/dev/null", O_RDONLY);
+    return (long)fd;
+}
+
+static long test_pidfd_send_signal_call(int pidfd, int sig)
+{
+    CHECK(fcntl(pidfd, F_GETFD) >= 0, "pidfd fixture is open during signal");
+    test_pidfd_signal = sig;
+    test_pidfd_send_calls++;
+    if (test_pidfd_send_errno) {
+        errno = test_pidfd_send_errno;
+        return -1;
+    }
+    return 0;
 }
 
 static int failures;
@@ -378,6 +412,54 @@ int main(void)
         return 2;
     }
 
+
+static void test_pidfd_signal_fails_closed(void)
+{
+    (void)unlink(PID_FILE);
+    (void)unlink(READY_FILE);
+    write_pid_marker(PID_FILE, getpid());
+    write_pid_marker(READY_FILE, getpid());
+
+    test_pidfd_open_errno = 0;
+    test_pidfd_send_errno = 0;
+    test_pidfd_send_calls = 0;
+    CHECK(signal_tx_low_process(getpid(), SIGUSR1) == 0,
+          "pidfd signaling accepts the validated TX_LOW process");
+    CHECK(test_pidfd_target == getpid() && test_pidfd_flags == 0U,
+          "pidfd_open receives the expected PID and flags");
+    CHECK(test_pidfd_signal == SIGUSR1 && test_pidfd_send_calls == 1,
+          "pidfd_send_signal receives the requested signal");
+
+    test_pidfd_open_errno = ENOSYS;
+    test_pidfd_send_calls = 0;
+    CHECK(signal_tx_low_process(getpid(), SIGTERM) < 0 && errno == ENOSYS,
+          "missing pidfd_open support fails closed");
+    CHECK(test_pidfd_send_calls == 0,
+          "failed pidfd_open never attempts signal delivery");
+
+    test_pidfd_open_errno = 0;
+    test_pidfd_send_errno = EPERM;
+    test_pidfd_send_calls = 0;
+    CHECK(signal_tx_low_process(getpid(), SIGTERM) < 0 && errno == EPERM,
+          "pidfd_send_signal failure is propagated");
+    CHECK(test_pidfd_send_calls == 1,
+          "pidfd signal failure does not trigger a fallback");
+
+    test_pidfd_send_errno = 0;
+    write_pid_marker(READY_FILE, getpid() + 1);
+    test_pidfd_send_calls = 0;
+    CHECK(signal_tx_low_process(getpid(), SIGTERM) < 0 && errno == ESTALE,
+          "changed READY identity rejects pidfd signal");
+    CHECK(test_pidfd_send_calls == 0,
+          "identity mismatch prevents pidfd signal delivery");
+
+    (void)unlink(PID_FILE);
+    (void)unlink(READY_FILE);
+    test_pidfd_open_errno = 0;
+    test_pidfd_send_errno = 0;
+}
+
+    test_pidfd_signal_fails_closed();
     test_wait_helper_handles_signal_during_wait();
     test_readiness_requires_matching_worker_markers();
     test_break_clear_controls_ready_marker();
