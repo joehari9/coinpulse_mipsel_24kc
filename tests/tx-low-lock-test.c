@@ -64,6 +64,55 @@ static void test_lifecycle_lock_rejects_unsafe_paths(void)
     (void)unlink(target);
 }
 
+
+static void test_restart_record_rejects_symlinks(void)
+{
+    const char *target = "test-runtime/restart-record-target";
+    const char *link_path = "test-runtime/restart-record-link";
+    const char *tmp_target = "test-runtime/restart-tmp-target";
+    const char *tmp_link = "test-runtime/restart-tmp-link";
+    pid_t pid = 0;
+    unsigned long seq = 0;
+    FILE *fp;
+
+    (void)unlink(target);
+    (void)unlink(link_path);
+    fp = fopen(target, "w");
+    CHECK(fp != NULL, "create restart-record symlink target");
+    if (fp) {
+        fputs("123 7\\n", fp);
+        fclose(fp);
+    }
+    CHECK(symlink(target, link_path) == 0,
+          "create restart-record symlink");
+    CHECK(read_restart_record(link_path, &pid, &seq) < 0,
+          "restart-record reader refuses symlink");
+    CHECK(access(target, F_OK) == 0,
+          "restart-record symlink target remains present");
+
+    (void)unlink(tmp_target);
+    (void)unlink(tmp_link);
+    fp = fopen(tmp_target, "w");
+    CHECK(fp != NULL, "create restart temporary-file symlink target");
+    if (fp) {
+        fputs("KEEP\\n", fp);
+        fclose(fp);
+    }
+    CHECK(symlink(tmp_target, tmp_link) == 0,
+          "create restart temporary-file symlink");
+    CHECK(write_restart_record("test-runtime/restart-record-output",
+                               tmp_link, 123, 8) < 0,
+          "restart-record writer refuses symlink temporary path");
+    CHECK(access(tmp_target, F_OK) == 0,
+          "restart temporary symlink target remains present");
+
+    (void)unlink(link_path);
+    (void)unlink(target);
+    (void)unlink(tmp_link);
+    (void)unlink(tmp_target);
+    (void)unlink("test-runtime/restart-record-output");
+}
+
 int main(void)
 {
     int signal_pipe[2];
@@ -80,6 +129,7 @@ int main(void)
     }
 
     test_lifecycle_lock_rejects_unsafe_paths();
+    test_restart_record_rejects_symlinks();
     parent_lock = acquire_lifecycle_lock();
     CHECK(parent_lock >= 0, "parent acquires lifecycle lock");
     if (parent_lock < 0)
