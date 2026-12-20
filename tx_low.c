@@ -205,6 +205,8 @@ static int clear_tx_break(int fd)
     return TX_LOW_IOCTL_CALL(fd, TIOCCBRK);
 }
 
+static void remove_ready_file(void);
+
 static int clear_break_and_remove_ready(int fd)
 {
     if (clear_tx_break(fd) < 0)
