@@ -634,6 +634,19 @@ static int restart_tx_low(void)
         goto out;
     }
 
+    /*
+     * Revalidate the PID marker, READY marker, and executable immediately
+     * before signaling. This narrows (but cannot eliminate) the PID-reuse
+     * window between checking /proc and kill().
+     */
+    if (read_pid() != pid || !tx_low_is_ready() ||
+        !process_is_tx_low((pid_t)pid)) {
+        fprintf(stderr,
+                "Identitas atau readiness TX_LOW berubah sebelum RESTART. "
+                "Tidak mengirim sinyal.\\n");
+        goto out;
+    }
+
     if (kill((pid_t)pid, SIGUSR1) < 0) {
         perror("Gagal mengirim sinyal restart TX_LOW");
         goto out;
