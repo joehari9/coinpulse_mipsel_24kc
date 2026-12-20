@@ -304,8 +304,15 @@ static void test_socket_cleanup_requires_owned_inode(void)
           "owned-socket cleanup preserves replacement regular file");
 
     remove_if_present(SOCKET_FILE);
+    close(fd);
+
+    /* A bound Unix socket descriptor cannot be rebound after unlink. */
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    CHECK(fd >= 0, "create fresh socket descriptor for owned cleanup");
+    if (fd < 0)
+        return;
     CHECK(bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0,
-          "rebind owned socket fixture after removing replacement");
+          "bind fresh owned socket fixture after removing replacement");
     CHECK(remove_owned_socket_path(fd) == 0,
           "owned-socket cleanup removes the exact socket inode it owns");
     CHECK(lstat(SOCKET_FILE, &st) < 0 && errno == ENOENT,
