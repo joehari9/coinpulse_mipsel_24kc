@@ -61,7 +61,7 @@ typedef struct {
 
 /* Function prototypes */
 
-
+static int open_lock_file(const char *path);
 static int write_all(int fd, const char *data, size_t len);
 
 static int save_state(const PaymentState *s);
