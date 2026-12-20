@@ -400,11 +400,7 @@ static void test_state_file_symlink_is_not_followed(void)
     PaymentState loaded;
     const char *target = "test-runtime/state-file-target";
 
-    write_text(target,
-        "{\\"active\\":0,\\"balance\\":0,\\"last_event_id\\":0,"
-        "\\"started_at\\":0,\\"expires_at\\":0,\\"coin_deadline\\":0,"
-        "\\"owner_ip\\":\\"-\\",\\"owner_mac\\":\\"-\\","
-        "\\"committed\\":0,\\"paid_amount\\":0,\\"committed_at\\":0}\\n");
+    write_text(target, "KEEP\\n");
     CHECK(symlink("state-file-target", STATE_FILE) == 0,
           "prepare symlink at the payment state path");
     CHECK(load_state(&loaded) < 0,
