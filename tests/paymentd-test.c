@@ -1061,6 +1061,38 @@ static void test_commit_ack_idempotency(void)
           "repeated COMMIT returns the existing committed payment");
 }
 
+static void test_ack_reports_uncertain_state_sync(void)
+{
+    PaymentState state = active_fixture();
+    char response[512];
+
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare active session before uncertain ACK test");
+
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "committed") != NULL,
+          "COMMIT establishes committed state before ACK durability test");
+
+    test_fail_directory_fsync = 1;
+    handle_ack("192.0.2.10", "02:00:00:00:00:10",
+               response, sizeof(response));
+    CHECK(strstr(response, "state_sync_uncertain") != NULL,
+          "ACK distinguishes published state with uncertain directory sync");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 2 && loaded.paid_amount == 500 &&
+          loaded.expires_at > loaded.committed_at,
+          "ACK transition remains published without changing payment details");
+
+    handle_ack("192.0.2.10", "02:00:00:00:00:10",
+               response, sizeof(response));
+    CHECK(strstr(response, "already_acknowledged") != NULL,
+          "retry after uncertain ACK safely observes acknowledged state");
+}
+
 static void test_commit_flushes_queued_coin_before_locking_payment(void)
 {
     PaymentState state = active_fixture();
@@ -1458,6 +1490,7 @@ int main(void)
     test_cancel_does_not_restart_after_uncertain_state_sync();
     test_commit_stops_worker_after_uncertain_state_sync();
     test_commit_ack_idempotency();
+    test_ack_reports_uncertain_state_sync();
 
     reset_runtime();
     test_commit_flushes_queued_coin_before_locking_payment();
