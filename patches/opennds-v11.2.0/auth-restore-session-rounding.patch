@@ -1,0 +1,20 @@
+--- a/forward_authentication_service/libs/libopennds.sh
++++ b/forward_authentication_service/libs/libopennds.sh
+@@ -1926,10 +1926,13 @@ auth_restore() {
+ 		session_end="$(echo "$client" | awk -F"=" '{printf("%s", $2)}')"
+ 
+ 		session_left=$(($session_end - $now))
+-		sessiontimeout=$(($session_left / 60))
+-
+-		if [ $session_left -lt 0 ]; then
+-			sessiontimeout=""
++		if [ "$session_left" -le 0 ]; then
++			# Do not restore an expired session. A zero timeout would fall
++			# back to the global sessiontimeout when ndsctl processes it.
++			continue
+ 		fi
++		# ndsctl interprets zero as the global timeout; round up so any
++		# positive remainder is restored with at least one minute.
++		sessiontimeout=$(((session_left + 59) / 60))
+ 
+ 		was_authed=$(grep "$client_mac" "$binauthlog" | tail -1 | awk -F"method=" '{print $2}' | awk -F", " '{print $1}' | grep "deauth")

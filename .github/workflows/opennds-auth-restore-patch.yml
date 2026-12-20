@@ -1,0 +1,45 @@
+name: openNDS auth_restore patch validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "patches/opennds-v11.2.0/**"
+      - "tests/opennds-auth-restore-test.sh"
+      - ".github/workflows/opennds-auth-restore-patch.yml"
+  push:
+    branches: [opennds-auth-restore-fix]
+    paths:
+      - "patches/opennds-v11.2.0/**"
+      - "tests/opennds-auth-restore-test.sh"
+      - ".github/workflows/opennds-auth-restore-patch.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout patch proposal
+        uses: actions/checkout@v4
+
+      - name: Fetch exact upstream openNDS v11.2.0 source
+        run: |
+          git clone --depth 1 --branch v11.2.0 https://github.com/openNDS/openNDS.git /tmp/opennds
+
+      - name: Verify patch applies cleanly
+        run: |
+          cd /tmp/opennds
+          git apply --check "$GITHUB_WORKSPACE/patches/opennds-v11.2.0/auth-restore-session-rounding.patch"
+          git apply "$GITHUB_WORKSPACE/patches/opennds-v11.2.0/auth-restore-session-rounding.patch"
+
+      - name: Check patched shell syntax
+        run: |
+          sh -n /tmp/opennds/forward_authentication_service/libs/libopennds.sh
+
+      - name: Check isolated timeout boundary cases
+        run: |
+          sh -n tests/opennds-auth-restore-test.sh
+          sh tests/opennds-auth-restore-test.sh /tmp/opennds/forward_authentication_service/libs/libopennds.sh

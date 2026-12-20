@@ -2,6 +2,11 @@ name: Build openNDS MIPS (separate)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [opennds-auth-restore-fix]
+    paths:
+      - ".github/workflows/build-opennds.yml"
+      - "patches/opennds-v11.2.0/auth-restore-session-rounding.patch"
 
 env:
   SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
@@ -63,6 +68,11 @@ jobs:
           sed -i "s|^PKG_HASH:=.*|PKG_HASH:=$HASH|" \
             "$SDK_DIR/package/opennds/Makefile"
 
+          # OpenWrt applies package-local patches during prepare.
+          mkdir -p "$SDK_DIR/package/opennds/patches"
+          cp "$GITHUB_WORKSPACE/patches/opennds-v11.2.0/auth-restore-session-rounding.patch" \
+            "$SDK_DIR/package/opennds/patches/001-auth-restore-session-rounding.patch"
+
       - name: Install GNU Coreutils
         run: |
           sudo apt-get update
@@ -85,6 +95,14 @@ jobs:
         run: |
           make -C "$SDK_DIR" package/libs/libmicrohttpd/compile V=s
 
+      - name: Prepare and verify patched openNDS source
+        run: |
+          make -C "$SDK_DIR" package/opennds/prepare V=s
+          PATCHED="$SDK_DIR/build_dir/target-mipsel_24kc_musl/openNDS-$OPENNDS_VERSION/forward_authentication_service/libs/libopennds.sh"
+          test -f "$PATCHED"
+          grep -F 'sessiontimeout=$(((session_left + 59) / 60))' "$PATCHED"
+          sh -n "$PATCHED"
+
       - name: Compile openNDS
         run: |
           make -C "$SDK_DIR" package/opennds/compile V=s
@@ -105,6 +123,58 @@ jobs:
           echo "Paket hasil kompilasi:"
           ls -lh dist/
           sha256sum dist/*.ipk
+
+      - name: Verify patch inside built openNDS IPK
+        run: |
+          python3 - <<'PY'
+          import glob
+          import io
+          import os
+          import tarfile
+
+          packages = glob.glob("dist/opennds_*.ipk")
+          if len(packages) != 1:
+              raise SystemExit(f"Expected exactly one openNDS IPK, found: {packages}")
+
+          ipk = packages[0]
+          with tarfile.open(ipk, "r:*") as outer:
+              data_member = next(
+                  (m for m in outer.getmembers() if m.name.lstrip("./") == "data.tar.gz"),
+                  None,
+              )
+              if data_member is None:
+                  raise SystemExit("IPK does not contain data.tar.gz")
+              data_stream = outer.extractfile(data_member)
+              if data_stream is None:
+                  raise SystemExit("Cannot read data.tar.gz from IPK")
+              with tarfile.open(fileobj=io.BytesIO(data_stream.read()), mode="r:gz") as data:
+                  script_member = next(
+                      (
+                          m for m in data.getmembers()
+                          if m.name.lstrip("./") == "usr/lib/opennds/libopennds.sh"
+                      ),
+                      None,
+                  )
+                  if script_member is None:
+                      raise SystemExit("libopennds.sh is missing from the built IPK")
+                  script_stream = data.extractfile(script_member)
+                  if script_stream is None:
+                      raise SystemExit("Cannot read packaged libopennds.sh")
+                  script = script_stream.read().decode("utf-8")
+
+          required = [
+              'if [ "$session_left" -le 0 ]; then',
+              'sessiontimeout=$(((session_left + 59) / 60))',
+          ]
+          for text in required:
+              if text not in script:
+                  raise SystemExit(f"Packaged libopennds.sh is missing: {text}")
+
+          if 'sessiontimeout=$(($session_left / 60))' in script:
+              raise SystemExit("Old floor-rounding logic remains in the package")
+
+          print(f"Verified auth_restore patch inside {os.path.basename(ipk)}")
+          PY
 
       - name: Upload openNDS packages
         uses: actions/upload-artifact@v4
