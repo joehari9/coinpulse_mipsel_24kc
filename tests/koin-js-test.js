@@ -1,0 +1,150 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+function node() {
+    return {
+        style: { display: "" },
+        dataset: {},
+        textContent: "",
+        parentNode: { style: { display: "" } },
+        addEventListener: function () {},
+        querySelector: function () {
+            return { value: "fas-test" };
+        },
+        getAttribute: function () { return "/portal"; }
+    };
+}
+
+let domReady;
+const nodes = {};
+[
+    "sessionPanel", "startPanel", "saldo", "connectButton",
+    "cancelButton", "countdown", "sessionInfo", "refreshForm",
+    "startForm", "connectForm"
+].forEach(function (id) { nodes[id] = node(); });
+
+let eventSource;
+class FakeEventSource {
+    constructor(url) {
+        this.url = url;
+        this.listeners = {};
+        this.closed = false;
+        eventSource = this;
+    }
+    addEventListener(name, callback) {
+        this.listeners[name] = callback;
+    }
+    close() { this.closed = true; }
+    emit(name) {
+        assert.equal(typeof this.listeners[name], "function",
+            "missing EventSource listener: " + name);
+        this.listeners[name]();
+    }
+}
+
+let fetchCalls = 0;
+let activeFetches = 0;
+let maxActiveFetches = 0;
+let resolveFirst;
+const firstFetch = new Promise(function (resolve) {
+    resolveFirst = resolve;
+});
+
+function response(data) {
+    return {
+        ok: true,
+        status: 200,
+        text: function () { return Promise.resolve(JSON.stringify(data)); }
+    };
+}
+
+function fetchStub() {
+    fetchCalls += 1;
+    activeFetches += 1;
+    maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
+
+    const result = fetchCalls === 1 ?
+        firstFetch.then(function (value) { return value; }) :
+        Promise.resolve(response({
+            success: true,
+            active: 1,
+            balance: 1000,
+            committed: 0,
+            paid_amount: 0,
+            remaining: 55
+        }));
+
+    return result.finally(function () {
+        activeFetches -= 1;
+    });
+}
+
+const document = {
+    getElementById: function (id) { return nodes[id] || null; },
+    addEventListener: function (name, callback) {
+        if (name === "DOMContentLoaded") domReady = callback;
+    }
+};
+
+const window = {
+    EventSource: FakeEventSource,
+    setInterval: function () { return 1; },
+    clearInterval: function () {},
+    koinPaymentInProgress: false,
+    koinSessionActive: false
+};
+
+const context = {
+    window: window,
+    document: document,
+    EventSource: FakeEventSource,
+    fetch: fetchStub,
+    console: console
+};
+
+vm.runInNewContext(fs.readFileSync("koin.js", "utf8"), context);
+assert.equal(typeof domReady, "function", "DOMContentLoaded handler not registered");
+domReady();
+
+assert.equal(fetchCalls, 1, "page load should issue one initial STATUS request");
+assert.ok(eventSource, "SSE connection was not created");
+assert.equal(eventSource.url, "http://10.10.10.1:8080/events",
+    "SSE endpoint changed unexpectedly");
+
+for (let i = 0; i < 20; i += 1) {
+    eventSource.emit("status");
+}
+assert.equal(fetchCalls, 1,
+    "SSE burst created overlapping STATUS requests");
+
+resolveFirst(response({
+    success: true,
+    active: 1,
+    balance: 500,
+    committed: 0,
+    paid_amount: 0,
+    remaining: 60
+}));
+
+async function finish() {
+    for (let i = 0; i < 8; i += 1) {
+        await new Promise(function (resolve) { setImmediate(resolve); });
+    }
+
+    assert.equal(fetchCalls, 2,
+        "queued SSE notifications should produce exactly one follow-up STATUS request");
+    assert.equal(maxActiveFetches, 1,
+        "more than one STATUS request was active at the same time");
+    assert.equal(nodes.saldo.textContent, "1000",
+        "latest STATUS response was not rendered");
+
+    console.log("PASS: initial STATUS, SSE burst coalescing, no overlapping AJAX STATUS, latest status rendered");
+}
+
+finish().catch(function (error) {
+    console.error(error);
+    process.exitCode = 1;
+});
