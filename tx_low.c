@@ -9,6 +9,8 @@
 #include <limits.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef TIOCSBRK
@@ -747,6 +749,70 @@ out:
     return result;
 }
 
+/*
+ * Wait for one timer tick or a control signal without a check-then-sleep
+ * race. Signals are blocked while flags are inspected; pselect atomically
+ * installs a mask that allows them during the wait.
+ *
+ * Returns 0 for a one-second timer tick, 1 when a control signal is pending,
+ * and -1 on an unexpected system error.
+ */
+static int wait_for_signal_or_tick(void)
+{
+    sigset_t block_set;
+    sigset_t old_set;
+    sigset_t wait_set;
+    struct timespec timeout;
+    int result;
+    int saved_errno = 0;
+
+    sigemptyset(&block_set);
+    sigaddset(&block_set, SIGINT);
+    sigaddset(&block_set, SIGTERM);
+    sigaddset(&block_set, SIGUSR1);
+
+    if (sigprocmask(SIG_BLOCK, &block_set, &old_set) < 0)
+        return -1;
+
+    if (stop_requested || restart_requested) {
+        result = 1;
+        goto restore_mask;
+    }
+
+    wait_set = old_set;
+    sigdelset(&wait_set, SIGINT);
+    sigdelset(&wait_set, SIGTERM);
+    sigdelset(&wait_set, SIGUSR1);
+
+    timeout.tv_sec = 1;
+    timeout.tv_nsec = 0;
+
+    result = pselect(0, NULL, NULL, NULL, &timeout, &wait_set);
+    if (result < 0) {
+        saved_errno = errno;
+        if (saved_errno != EINTR)
+            goto restore_error;
+        result = 1;
+    }
+
+    if (stop_requested || restart_requested)
+        result = 1;
+
+restore_mask:
+    if (sigprocmask(SIG_SETMASK, &old_set, NULL) < 0)
+        return -1;
+
+    if (stop_requested || restart_requested)
+        return 1;
+
+    return result;
+
+restore_error:
+    (void)sigprocmask(SIG_SETMASK, &old_set, NULL);
+    errno = saved_errno;
+    return -1;
+}
+
 static int process_restart_request(int duration,
                                    int *remaining,
                                    unsigned long *last_seq)
@@ -990,13 +1056,18 @@ int main(int argc, char *argv[])
         if (stop_requested)
             break;
 
-        remaining = sleep(remaining);
+        {
+            int wait_result = wait_for_signal_or_tick();
 
-        if (restart_requested) {
-            restart_requested = 0;
-            if (process_restart_request(duration, &remaining,
-                                        &last_restart_seq) < 0)
-                fprintf(stderr, "Pemrosesan restart TX_LOW gagal.\n");
+            if (wait_result < 0) {
+                perror("Gagal menunggu timer/sinyal TX_LOW");
+                exit_status = 1;
+                stop_requested = 1;
+                break;
+            }
+
+            if (wait_result == 0 && remaining > 0)
+                remaining--;
         }
     }
 
