@@ -20,7 +20,9 @@
 #endif
 
 #define CONFIG_FILE "/etc/coinpulse/koin.conf"
+#ifndef PID_FILE
 #define PID_FILE "/var/run/tx_low.pid"
+#endif
 #ifndef READY_FILE
 #define READY_FILE "/var/run/tx_low.ready"
 #endif
@@ -690,9 +692,22 @@ static int stop_tx_low(void)
         goto out;
     }
 
-    if (!process_is_tx_low((pid_t)pid)) {
+    if (!tx_low_is_ready()) {
         fprintf(stderr,
-                "PID tidak cocok dengan proses tx_low. "
+                "TX_LOW tidak READY atau marker PID/READY tidak cocok. "
+                "Tidak mengirim sinyal.\n");
+        goto out;
+    }
+
+    /*
+     * Recheck the worker identity and both markers immediately before
+     * signaling. This narrows the PID-reuse window and fails closed if
+     * the readiness state changed after the initial read.
+     */
+    if (read_pid() != pid || !tx_low_is_ready() ||
+        !process_is_tx_low((pid_t)pid)) {
+        fprintf(stderr,
+                "Identitas atau readiness TX_LOW berubah sebelum STOP. "
                 "Tidak mengirim sinyal.\n");
         goto out;
     }
