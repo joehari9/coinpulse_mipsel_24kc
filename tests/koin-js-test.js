@@ -43,6 +43,13 @@ class FakeEventSource {
             "missing EventSource listener: " + name);
         this.listeners[name]();
     }
+    simulateTransportError() {
+        if (typeof this.onerror === "function") this.onerror(new Error("simulated transport error"));
+    }
+    simulateReconnect() {
+        assert.equal(this.closed, false, "application closed EventSource after transport error");
+        this.emit("status");
+    }
 }
 
 let fetchCalls = 0;
@@ -141,7 +148,21 @@ async function finish() {
     assert.equal(nodes.saldo.textContent, "1000",
         "latest STATUS response was not rendered");
 
-    console.log("PASS: initial STATUS, SSE burst coalescing, no overlapping AJAX STATUS, latest status rendered");
+    // Model the same EventSource object surviving a transport error and
+    // delivering a status event after its connection has recovered.
+    eventSource.simulateTransportError();
+    assert.equal(eventSource.closed, false,
+        "transient transport error must not close EventSource");
+    eventSource.simulateReconnect();
+    for (let i = 0; i < 8; i += 1) {
+        await new Promise(function (resolve) { setImmediate(resolve); });
+    }
+    assert.equal(fetchCalls, 3,
+        "status notification after simulated reconnect should refresh STATUS");
+    assert.equal(maxActiveFetches, 1,
+        "reconnect notification created overlapping STATUS requests");
+
+    console.log("PASS: initial STATUS, SSE burst coalescing, no overlapping AJAX STATUS, and status refresh after simulated reconnect");
 }
 
 finish().catch(function (error) {
