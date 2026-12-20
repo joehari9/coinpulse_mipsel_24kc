@@ -63,12 +63,11 @@ jobs:
           sed -i "s|^PKG_HASH:=.*|PKG_HASH:=$HASH|" \
             "$SDK_DIR/package/opennds/Makefile"
 
-      - name: Install GNU Coreutils
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
-          install --version
-            
+          # OpenWrt applies package-local patches during prepare.
+          mkdir -p "$SDK_DIR/package/opennds/patches"
+          cp "$GITHUB_WORKSPACE/patches/opennds-v11.2.0/auth-restore-session-rounding.patch" \
+            "$SDK_DIR/package/opennds/patches/001-auth-restore-session-rounding.patch"
+
       - name: Configure package selection
         run: |
           cd "$SDK_DIR"
@@ -84,6 +83,14 @@ jobs:
       - name: Compile libmicrohttpd dependency
         run: |
           make -C "$SDK_DIR" package/libs/libmicrohttpd/compile V=s
+
+      - name: Prepare and verify patched openNDS source
+        run: |
+          make -C "$SDK_DIR" package/opennds/prepare V=s
+          PATCHED="$SDK_DIR/build_dir/target-mipsel_24kc_musl/openNDS-$OPENNDS_VERSION/forward_authentication_service/libs/libopennds.sh"
+          test -f "$PATCHED"
+          grep -F 'sessiontimeout=$(((session_left + 59) / 60))' "$PATCHED"
+          sh -n "$PATCHED"
 
       - name: Compile openNDS
         run: |
