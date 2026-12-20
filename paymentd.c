@@ -1568,11 +1568,16 @@ static int process_pending(void)
                 }
 
                 struct stat bad_st;
-                if (fstat(badfd, &bad_st) < 0 ||
-                    !S_ISREG(bad_st.st_mode)) {
+                if (fstat(badfd, &bad_st) < 0) {
                     int saved_errno = errno;
                     close(badfd);
-                    errno = saved_errno ? saved_errno : EINVAL;
+                    errno = saved_errno;
+                    result = -1;
+                    break;
+                }
+                if (!S_ISREG(bad_st.st_mode)) {
+                    close(badfd);
+                    errno = EINVAL;
                     fprintf(stderr, "File karantina bukan regular file; pending ditahan.\n");
                     result = -1;
                     break;
