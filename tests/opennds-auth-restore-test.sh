@@ -7,10 +7,10 @@ set -eu
 remaining_to_timeout() {
     session_left=$1
     if [ "$session_left" -le 0 ]; then
-        printf '%s\\n' SKIP
+        printf '%s\n' SKIP
         return
     fi
-    printf '%s\\n' "$(((session_left + 59) / 60))"
+    printf '%s\n' "$(((session_left + 59) / 60))"
 }
 
 assert_case() {
@@ -18,10 +18,10 @@ assert_case() {
     expected=$2
     actual=$(remaining_to_timeout "$input")
     if [ "$actual" != "$expected" ]; then
-        printf 'FAIL: remaining=%s expected=%s actual=%s\\n' "$input" "$expected" "$actual" >&2
+        printf 'FAIL: remaining=%s expected=%s actual=%s\n' "$input" "$expected" "$actual" >&2
         exit 1
     fi
-    printf 'PASS: boundary remaining=%s -> %s\\n' "$input" "$actual"
+    printf 'PASS: boundary remaining=%s -> %s\n' "$input" "$actual"
 }
 
 assert_case -1 SKIP
@@ -84,7 +84,7 @@ STUB
         remaining=$1
         expected=$2
         rm -f "$TEST_MOUNT"/ndscids/preemptive_auth/*
-        printf 'YWJj=%s\\n' "$((100000 + remaining))" > "$TEST_LOG/authlog.log"
+        printf 'YWJj=%s\n' "$((100000 + remaining))" > "$TEST_LOG/authlog.log"
         auth_restore
         count=$(find "$TEST_MOUNT/ndscids/preemptive_auth" -type f | wc -l | tr -d ' ')
         if [ "$expected" = "SKIP" ]; then
