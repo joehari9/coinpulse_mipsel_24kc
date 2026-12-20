@@ -114,6 +114,34 @@ static void test_restart_record_rejects_symlinks(void)
 }
 
 
+static void test_process_identity_uses_executable_inode(void)
+{
+    pid_t child;
+    int status;
+    struct timespec pause = {0, 150000000L};
+
+    CHECK(process_is_tx_low(getpid()),
+          "current test process matches its own executable identity");
+
+    child = fork();
+    CHECK(child >= 0, "fork unrelated executable identity test");
+    if (child < 0)
+        return;
+
+    if (child == 0) {
+        execl("/bin/sleep", "tx_low", "2", (char *)NULL);
+        _exit(127);
+    }
+
+    nanosleep(&pause, NULL);
+    CHECK(!process_is_tx_low(child),
+          "different executable is rejected even with tx_low argv name");
+
+    CHECK(waitpid(child, &status, 0) == child,
+          "wait for unrelated executable identity child");
+}
+
+
 static void test_path_is_absent_rejects_dangling_symlinks(void)
 {
     const char *missing = "test-runtime/path-that-is-absent";
@@ -197,6 +225,7 @@ int main(void)
     }
 
     test_lifecycle_lock_rejects_unsafe_paths();
+    test_process_identity_uses_executable_inode();
     test_path_is_absent_rejects_dangling_symlinks();
     test_pid_ready_reader_rejects_unsafe_paths();
     test_restart_record_rejects_symlinks();
