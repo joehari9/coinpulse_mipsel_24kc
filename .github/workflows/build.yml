@@ -57,6 +57,33 @@ jobs:
             exit 1
           fi
 
+          # Compile-only probe: verify target headers expose both pidfd syscalls.
+          cat > /tmp/pidfd-syscall-probe.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <signal.h>
+          #include <sys/syscall.h>
+          #include <sys/types.h>
+          #include <unistd.h>
+
+          #ifndef SYS_pidfd_open
+          #error "Target headers do not define SYS_pidfd_open"
+          #endif
+          #ifndef SYS_pidfd_send_signal
+          #error "Target headers do not define SYS_pidfd_send_signal"
+          #endif
+
+          long pidfd_syscall_compile_probe(pid_t pid, int pidfd)
+          {
+              long opened = syscall(SYS_pidfd_open, pid, 0U);
+              long signaled = syscall(SYS_pidfd_send_signal, pidfd,
+                                      SIGTERM, (siginfo_t *)0, 0U);
+              return opened + signaled;
+          }
+          EOF
+
+          "$CC" -Wall -Wextra -Werror -D_DEFAULT_SOURCE \
+            -c /tmp/pidfd-syscall-probe.c -o /tmp/pidfd-syscall-probe.o
+
           "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
             -o koin koin.c
 
