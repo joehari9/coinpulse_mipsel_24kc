@@ -139,6 +139,8 @@ static void test_process_identity_uses_executable_inode(void)
 
     CHECK(waitpid(child, &status, 0) == child,
           "wait for unrelated executable identity child");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "unrelated executable identity fixture execs successfully");
 }
 
 
