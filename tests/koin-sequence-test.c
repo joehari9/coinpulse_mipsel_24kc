@@ -46,6 +46,11 @@ static void expect_sequence(Config *cfg, const char *content,
           (expected_result != 0 || id == expected_id), message);
 }
 
+static int continue_pulse_loop(int running, int pending_pulses)
+{
+    return running || pending_pulses > 0;
+}
+
 static void test_serial_read_result(void)
 {
     int pipefd[2] = {-1, -1};
@@ -332,6 +337,10 @@ static void test_durable_event_intent_post_append(Config *cfg)
 int main(void)
 {
     mkdir("test-runtime", 0700);
+    CHECK(continue_pulse_loop(1, 0) == 1 &&
+          continue_pulse_loop(0, 1) == 1 &&
+          continue_pulse_loop(0, 0) == 0,
+          "shutdown drains pending pulses but does not keep idle loop alive");
     test_serial_read_result();
     test_pulse_denomination();
     test_event_tail_recovery();

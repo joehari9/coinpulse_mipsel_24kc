@@ -275,6 +275,11 @@ invalid:
     return -1;
 }
 
+static int continue_pulse_loop(int running, int pending_pulses)
+{
+    return running || pending_pulses > 0;
+}
+
 /* Return 1 for a byte, 0 for EOF, 2 for EINTR, 3 for would-block, -1 for fatal errors. */
 static int read_serial_byte(int fd, unsigned char *data)
 {
@@ -1068,13 +1073,14 @@ int main(void)
     int serial_putus = 0;
     long long terakhir = 0;
 
-    while (berjalan) {
+    /* Finish debouncing any already-read pulses during orderly shutdown. */
+    while (berjalan || pulsa > 0) {
 
         if (serial_putus && pulsa == 0)
             break;
 
         /* fd=-1 makes poll sleep for the debounce interval after disconnect. */
-        pfd.fd = serial_putus ? -1 : fd;
+        pfd.fd = (serial_putus || !berjalan) ? -1 : fd;
         int hasil = poll(&pfd, 1, 50);
 
         if (hasil < 0) {
