@@ -872,12 +872,30 @@ static int parse_state_line(
 
 static int load_state(PaymentState *s)
 {
-FILE *fp = fopen(STATE_FILE, "r");
-
-if (!fp) {
+int state_fd = open(STATE_FILE, O_RDONLY | O_NOFOLLOW);
+if (state_fd < 0) {
     if (errno == ENOENT)
         fprintf(stderr,
                 "Payment state tidak ditemukan; provisioning eksplisit diperlukan.\n");
+    return -1;
+}
+
+struct stat state_st;
+if (fstat(state_fd, &state_st) < 0) {
+    int saved_errno = errno;
+    close(state_fd);
+    errno = saved_errno;
+    return -1;
+}
+if (!S_ISREG(state_st.st_mode)) {
+    close(state_fd);
+    errno = EINVAL;
+    return -1;
+}
+
+FILE *fp = fdopen(state_fd, "r");
+if (!fp) {
+    close(state_fd);
     return -1;
 }
 
