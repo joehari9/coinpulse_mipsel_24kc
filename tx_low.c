@@ -417,8 +417,7 @@ static int remove_ready_file(void)
         return -1;
 
     if (path_is_absent(READY_FILE) != 1) {
-        if (errno == 0)
-            errno = EIO;
+        errno = EIO;
         return -1;
     }
 
