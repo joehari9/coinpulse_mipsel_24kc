@@ -51,6 +51,25 @@ atomic_copy() {
 }
 
 [ "$(id -u)" = "0" ] || { echo "ERROR: jalankan sebagai root."; exit 1; }
+
+# Paymentd must remain stopped and disabled until its runtime audit is complete.
+# Refuse installation rather than silently preserving an autostart link or
+# replacing files underneath a running payment daemon.
+command -v pidof >/dev/null 2>&1 || {
+    echo "ERROR: pidof tidak tersedia; tidak bisa memastikan paymentd berhenti." >&2
+    exit 1
+}
+if pidof paymentd >/dev/null 2>&1; then
+    echo "ERROR: paymentd masih berjalan; instalasi dibatalkan." >&2
+    exit 1
+fi
+for autostart in /etc/rc.d/S??paymentd; do
+    if [ -L "$autostart" ]; then
+        echo "ERROR: paymentd masih memiliki autostart ($autostart)." >&2
+        echo "Nonaktifkan secara manual setelah memastikan kondisi sistem, lalu ulangi." >&2
+        exit 1
+    fi
+done
 # Do not let package setup follow a redirected persistent config directory.
 if [ -L /etc/coinpulse ]; then
     echo "ERROR: /etc/coinpulse adalah symlink; instalasi dibatalkan." >&2
