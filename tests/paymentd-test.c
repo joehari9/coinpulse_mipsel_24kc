@@ -1037,6 +1037,21 @@ static void test_commit_ack_idempotency(void)
           loaded.balance == 0,
           "committed payment state passes persistence validation");
 
+    /* Simulate a lost COMMIT response: retry must reuse the same payment. */
+    long long original_committed_at = loaded.committed_at;
+    long long original_expires_at = loaded.expires_at;
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+    CHECK(strstr(response, "already_committed") != NULL &&
+          strstr(response, "\"committed\":1") != NULL,
+          "COMMIT retry while ACK is pending returns the existing payment");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 1 && loaded.paid_amount == 500 &&
+          loaded.balance == 0 &&
+          loaded.committed_at == original_committed_at &&
+          loaded.expires_at == original_expires_at,
+          "COMMIT retry does not debit again or extend the paid session");
+
     handle_ack("192.0.2.10", "02:00:00:00:00:10",
                response, sizeof(response));
     CHECK(strstr(response, "acknowledged") != NULL,
