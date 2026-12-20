@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #define LIFECYCLE_LOCK_FILE "test-runtime/tx_low.lifecycle.lock"
+#define PID_FILE "test-runtime/tx_low.pid"
 #define READY_FILE "test-runtime/tx_low.ready"
 static int test_ioctl_result;
 static unsigned long test_ioctl_request;
@@ -47,6 +48,37 @@ static void write_ready_marker_for_current_process(void)
         fprintf(fp, "%ld\n", (long)getpid());
         CHECK(fclose(fp) == 0, "close simulated TX_LOW READY marker");
     }
+}
+
+static void write_pid_marker(const char *path, pid_t pid)
+{
+    FILE *fp = fopen(path, "w");
+    CHECK(fp != NULL, "create simulated TX_LOW PID marker");
+    if (fp) {
+        fprintf(fp, "%ld\n", (long)pid);
+        CHECK(fclose(fp) == 0, "close simulated TX_LOW PID marker");
+    }
+}
+
+static void test_readiness_requires_matching_worker_markers(void)
+{
+    (void)unlink(PID_FILE);
+    (void)unlink(READY_FILE);
+
+    write_pid_marker(PID_FILE, getpid());
+    write_pid_marker(READY_FILE, getpid());
+    CHECK(tx_low_is_ready(),
+          "TX_LOW readiness accepts matching current-process markers");
+
+    write_pid_marker(READY_FILE, getpid() + 1);
+    CHECK(!tx_low_is_ready(),
+          "TX_LOW readiness rejects mismatched PID and READY markers");
+
+    (void)unlink(READY_FILE);
+    CHECK(!tx_low_is_ready(),
+          "TX_LOW readiness rejects a missing READY marker");
+
+    (void)unlink(PID_FILE);
 }
 
 static void test_break_clear_controls_ready_marker(void)
@@ -280,6 +312,7 @@ int main(void)
         return 2;
     }
 
+    test_readiness_requires_matching_worker_markers();
     test_break_clear_controls_ready_marker();
     test_lifecycle_lock_rejects_unsafe_paths();
     test_process_identity_uses_executable_inode();
