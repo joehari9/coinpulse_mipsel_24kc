@@ -1815,6 +1815,28 @@ static int remove_stale_socket_path(void)
     return unlink(SOCKET_FILE);
 }
 
+/* Remove the pathname only if it still identifies this daemon's socket inode. */
+static int remove_owned_socket_path(int socket_fd)
+{
+    struct stat owned;
+    struct stat path;
+
+    if (socket_fd < 0 || fstat(socket_fd, &owned) < 0)
+        return -1;
+    if (!S_ISSOCK(owned.st_mode)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (lstat(SOCKET_FILE, &path) < 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(path.st_mode) ||
+        path.st_dev != owned.st_dev || path.st_ino != owned.st_ino) {
+        errno = ESTALE;
+        return -1;
+    }
+    return unlink(SOCKET_FILE);
+}
+
 static int setup_socket(void)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -1851,8 +1873,8 @@ static int setup_socket(void)
 
     if (chmod(SOCKET_FILE, 0600) < 0) {
         perror("Gagal mengatur permission socket");
+        (void)remove_owned_socket_path(fd);
         close(fd);
-        unlink(SOCKET_FILE);
         return -1;
     }
 
@@ -3262,8 +3284,8 @@ int main(void)
 
     if (!running) {
         int stop_result = tx_low_stop_checked("startup interrupted");
+        (void)remove_owned_socket_path(socket_fd);
         close(socket_fd);
-        unlink(SOCKET_FILE);
         return stop_result == 0 ? 0 : 1;
     }
 
@@ -3274,8 +3296,8 @@ int main(void)
         if (tx_low_stop_checked("readiness lock failure") < 0)
             fprintf(stderr,
                     "CRITICAL: TX_LOW belum terkonfirmasi STOP.\n");
+        (void)remove_owned_socket_path(socket_fd);
         close(socket_fd);
-        unlink(SOCKET_FILE);
         return 1;
     }
 
@@ -3307,8 +3329,8 @@ int main(void)
     }
 
     int stop_result = tx_low_stop_checked("shutdown paymentd");
+    (void)remove_owned_socket_path(socket_fd);
     close(socket_fd);
-    unlink(SOCKET_FILE);
 
     if (stop_result < 0) {
         fprintf(stderr,
