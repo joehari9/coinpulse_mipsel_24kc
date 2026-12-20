@@ -168,6 +168,8 @@ static void reset_runtime(void)
     remove_if_present(STATE_GUARD_FILE);
     remove_if_present("test-runtime/payment-session.json.tmp");
     remove_if_present("test-runtime/state-temp-target");
+    remove_if_present("test-runtime/pending-target");
+    remove_if_present("test-runtime/event-target");
     remove_if_present(LOCK_FILE);
     remove_if_present(STATE_LOCK_FILE);
     remove_if_present(DAEMON_LOCK_FILE);
@@ -1059,6 +1061,36 @@ static void test_daemon_single_instance_lock(void)
 }
 
 
+static void test_event_queue_rejects_symlinks(void)
+{
+    struct stat st;
+    const char *pending_target = "test-runtime/pending-target";
+    const char *event_target = "test-runtime/event-target";
+
+    write_text(pending_target,
+               "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\\n");
+    CHECK(symlink(pending_target, PENDING_FILE) == 0,
+          "create pending-queue symlink fixture");
+    CHECK(flush_event_queue() < 0,
+          "pending queue symlink is rejected without following its target");
+    CHECK(lstat(PENDING_FILE, &st) == 0 && S_ISLNK(st.st_mode) &&
+          exists(pending_target),
+          "pending symlink and its target remain untouched after rejection");
+
+    remove_if_present(PENDING_FILE);
+    remove_if_present(pending_target);
+
+    write_text(event_target,
+               "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\\n");
+    CHECK(symlink(event_target, EVENT_FILE) == 0,
+          "create active event-log symlink fixture");
+    CHECK(flush_event_queue() < 0,
+          "active event-log symlink is rejected during queue rotation");
+    CHECK(lstat(EVENT_FILE, &st) == 0 && S_ISLNK(st.st_mode) &&
+          exists(event_target),
+          "active event-log symlink and target remain untouched after rejection");
+}
+
 static void test_intent_blocks_payment_queue(void)
 {
     PaymentState state = active_fixture();
@@ -1081,6 +1113,9 @@ static void test_intent_blocks_payment_queue(void)
 
 int main(void)
 {
+    reset_runtime();
+    test_event_queue_rejects_symlinks();
+
     reset_runtime();
     test_intent_blocks_payment_queue();
     reset_runtime();
