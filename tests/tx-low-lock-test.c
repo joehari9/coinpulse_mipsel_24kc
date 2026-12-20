@@ -10,12 +10,55 @@
 #include <unistd.h>
 
 #define LIFECYCLE_LOCK_FILE "test-runtime/tx_low.lifecycle.lock"
+#define READY_FILE "test-runtime/tx_low.ready"
+static int test_ioctl_result;
+static unsigned long test_ioctl_request;
+static int test_tx_low_ioctl(int fd, unsigned long request);
+#define TX_LOW_IOCTL_CALL test_tx_low_ioctl
 #define main tx_low_program_main
 #include "../tx_low.c"
 #undef main
 
+static int test_tx_low_ioctl(int fd, unsigned long request)
+{
+    (void)fd;
+    test_ioctl_request = request;
+    if (test_ioctl_result < 0)
+        errno = EIO;
+    return test_ioctl_result;
+}
+
 static int failures;
 
+static void write_ready_marker_for_current_process(void)
+{
+    FILE *fp = fopen(READY_FILE, "w");
+    CHECK(fp != NULL, "create simulated TX_LOW READY marker");
+    if (fp) {
+        fprintf(fp, "%ld\\n", (long)getpid());
+        CHECK(fclose(fp) == 0, "close simulated TX_LOW READY marker");
+    }
+}
+
+static void test_break_clear_controls_ready_marker(void)
+{
+    (void)unlink(READY_FILE);
+    write_ready_marker_for_current_process();
+
+    test_ioctl_result = -1;
+    CHECK(clear_break_and_remove_ready(-1) < 0,
+          "failed TIOCCBRK reports shutdown failure");
+    CHECK(test_ioctl_request == TIOCCBRK,
+          "shutdown requests TIOCCBRK");
+    CHECK(read_ready_pid() == (int)getpid(),
+          "failed TIOCCBRK preserves READY marker");
+
+    test_ioctl_result = 0;
+    CHECK(clear_break_and_remove_ready(-1) == 0,
+          "successful TIOCCBRK completes shutdown cleanup");
+    CHECK(access(READY_FILE, F_OK) < 0 && errno == ENOENT,
+          "successful TIOCCBRK removes READY marker");
+}
 #define CHECK(expr, label) do { \
     if (!(expr)) { \
         fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); \
@@ -226,6 +269,7 @@ int main(void)
         return 2;
     }
 
+    test_break_clear_controls_ready_marker();
     test_lifecycle_lock_rejects_unsafe_paths();
     test_process_identity_uses_executable_inode();
     test_path_is_absent_rejects_dangling_symlinks();
