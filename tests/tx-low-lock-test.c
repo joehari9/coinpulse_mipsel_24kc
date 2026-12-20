@@ -114,6 +114,37 @@ static void test_restart_record_rejects_symlinks(void)
 }
 
 
+static void test_path_is_absent_rejects_dangling_symlinks(void)
+{
+    const char *missing = "test-runtime/path-that-is-absent";
+    const char *target = "test-runtime/dangling-target";
+    const char *link_path = "test-runtime/dangling-link";
+    FILE *fp;
+
+    (void)unlink(missing);
+    (void)unlink(target);
+    (void)unlink(link_path);
+
+    CHECK(path_is_absent(missing) == 1,
+          "path check recognizes a genuinely absent path");
+
+    fp = fopen(target, "w");
+    CHECK(fp != NULL, "create target for dangling-symlink test");
+    if (fp)
+        fclose(fp);
+
+    CHECK(path_is_absent(target) == 0,
+          "path check recognizes an existing regular file");
+    CHECK(symlink("test-runtime/nonexistent-target", link_path) == 0,
+          "create dangling symlink");
+    CHECK(path_is_absent(link_path) == 0,
+          "path check treats dangling symlink as an existing object");
+
+    (void)unlink(link_path);
+    (void)unlink(target);
+}
+
+
 static void test_pid_ready_reader_rejects_unsafe_paths(void)
 {
     const char *target = "test-runtime/pid-reader-target";
@@ -166,6 +197,7 @@ int main(void)
     }
 
     test_lifecycle_lock_rejects_unsafe_paths();
+    test_path_is_absent_rejects_dangling_symlinks();
     test_pid_ready_reader_rejects_unsafe_paths();
     test_restart_record_rejects_symlinks();
     parent_lock = acquire_lifecycle_lock();
