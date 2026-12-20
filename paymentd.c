@@ -2649,17 +2649,23 @@ static int ensure_active_tx_low(void)
     long long now;
 
     if (state_guard_reconcile() < 0) {
+        tx_low_reconciled_valid = 0;
         tx_low_stop_checked("payment state guard tertutup pada health check");
         return -1;
     }
 
-    if (event_lockfd < 0)
+    if (event_lockfd < 0) {
+        tx_low_reconciled_valid = 0;
+        tx_low_stop_checked("event lock tidak tersedia pada health check");
         return -1;
+    }
 
     while (flock(event_lockfd, LOCK_EX) < 0) {
         if (errno == EINTR)
             continue;
         close(event_lockfd);
+        tx_low_reconciled_valid = 0;
+        tx_low_stop_checked("event lock gagal dikunci pada health check");
         return -1;
     }
 
@@ -2725,6 +2731,18 @@ static int ensure_active_tx_low(void)
     }
 
 out:
+    if (result < 0) {
+        /*
+         * If state could not be validated, keeping the coin acceptor active
+         * is unsafe. Fail closed and require a later successful reconciliation.
+         */
+        tx_low_reconciled_valid = 0;
+        if (tx_low_stop_checked(
+                "health check gagal memvalidasi payment state") < 0) {
+            fprintf(stderr,
+                    "CRITICAL: TX_LOW belum terkonfirmasi STOP setelah health-check gagal.\\n");
+        }
+    }
     flock(event_lockfd, LOCK_UN);
     close(event_lockfd);
     return result;
