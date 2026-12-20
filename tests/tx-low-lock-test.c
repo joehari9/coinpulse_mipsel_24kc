@@ -30,12 +30,21 @@ static int test_tx_low_ioctl(int fd, unsigned long request)
 
 static int failures;
 
+#define CHECK(expr, label) do { \
+    if (!(expr)) { \
+        fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); \
+        failures++; \
+    } else { \
+        printf("PASS: %s\n", label); \
+    } \
+} while (0)
+
 static void write_ready_marker_for_current_process(void)
 {
     FILE *fp = fopen(READY_FILE, "w");
     CHECK(fp != NULL, "create simulated TX_LOW READY marker");
     if (fp) {
-        fprintf(fp, "%ld\\n", (long)getpid());
+        fprintf(fp, "%ld\n", (long)getpid());
         CHECK(fclose(fp) == 0, "close simulated TX_LOW READY marker");
     }
 }
@@ -59,14 +68,6 @@ static void test_break_clear_controls_ready_marker(void)
     CHECK(access(READY_FILE, F_OK) < 0 && errno == ENOENT,
           "successful TIOCCBRK removes READY marker");
 }
-#define CHECK(expr, label) do { \
-    if (!(expr)) { \
-        fprintf(stderr, "FAIL: %s (line %d)\n", label, __LINE__); \
-        failures++; \
-    } else { \
-        printf("PASS: %s\n", label); \
-    } \
-} while (0)
 
 static void test_lifecycle_lock_rejects_unsafe_paths(void)
 {
