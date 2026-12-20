@@ -73,6 +73,12 @@ jobs:
           cp "$GITHUB_WORKSPACE/patches/opennds-v11.2.0/auth-restore-session-rounding.patch" \
             "$SDK_DIR/package/opennds/patches/001-auth-restore-session-rounding.patch"
 
+      - name: Install GNU Coreutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coreutils-from-gnu coreutils-from-uutils- --allow-remove-essential
+          install --version
+            
       - name: Configure package selection
         run: |
           cd "$SDK_DIR"
