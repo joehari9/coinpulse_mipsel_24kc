@@ -9,6 +9,13 @@ trap 'sudo rm -rf "$TMP"' EXIT HUP INT TERM
 BIN="$TMP/bin"
 mkdir -p "$BIN"
 
+# Isolate daemon detection so tests can simulate a live process safely.
+cat > "$BIN/pidof" <<'EOF'
+#!/bin/sh
+[ "${COINPULSE_TEST_RUNNING_DAEMON:-}" = "$1" ]
+EOF
+chmod 0755 "$BIN/pidof"
+
 # The production script uses OpenWrt jsonfilter. Adapt only that read-only
 # validation command to jq for this Ubuntu host test.
 cat > "$BIN/jsonfilter" <<'EOF'
@@ -31,11 +38,11 @@ chmod 0755 "$BIN/jsonfilter"
 
 run_ok() {
     data_dir=$1
-    sudo env COINPULSE_DATA_DIR="$data_dir" PATH="$BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" sh "$PROVISION" >/dev/null
+    sudo env COINPULSE_DATA_DIR="$data_dir" COINPULSE_TEST_RUNNING_DAEMON="" PATH="$BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" sh "$PROVISION" >/dev/null
 }
 run_fail() {
     data_dir=$1
-    if sudo env COINPULSE_DATA_DIR="$data_dir" PATH="$BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" sh "$PROVISION" >/dev/null 2>&1; then
+    if sudo env COINPULSE_DATA_DIR="$data_dir" COINPULSE_TEST_RUNNING_DAEMON="" PATH="$BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" sh "$PROVISION" >/dev/null 2>&1; then
         echo "FAIL: provisioning unexpectedly succeeded for $data_dir" >&2
         exit 1
     fi
@@ -150,6 +157,20 @@ GUARD_BEFORE=$(sudo sha256sum "$D/payment-state.guard")
 run_fail "$D"
 [ "$GUARD_BEFORE" = "$(sudo sha256sum "$D/payment-state.guard")" ]
 pass "unmarked pre-existing guard blocks first-time provisioning"
+
+# An orphaned TX_LOW worker is just as unsafe as a live payment daemon:
+# provisioning must not initialize or validate transaction data underneath it.
+D="$TMP/tx-low-running/data"
+run_fail_with_tx_low() {
+    data_dir=$1
+    if sudo env COINPULSE_DATA_DIR="$data_dir" COINPULSE_TEST_RUNNING_DAEMON="tx_low" PATH="$BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" sh "$PROVISION" >/dev/null 2>&1; then
+        echo "FAIL: provisioning unexpectedly succeeded while tx_low was running" >&2
+        exit 1
+    fi
+}
+run_fail_with_tx_low "$D"
+[ ! -e "$D" ]
+pass "orphaned TX_LOW process blocks provisioning before any data directory is created"
 
 # Fresh provisioning creates all initial records and the OPEN guard, but does
 # not start any service.
