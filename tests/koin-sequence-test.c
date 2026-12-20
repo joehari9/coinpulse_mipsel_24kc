@@ -46,6 +46,22 @@ static void expect_sequence(Config *cfg, const char *content,
           (expected_result != 0 || id == expected_id), message);
 }
 
+static void test_pulse_denomination(void)
+{
+    Config cfg;
+    config_default(&cfg);
+    CHECK(nominal_for_pulses(&cfg, 1) == 500,
+          "one pulse maps to the configured first denomination");
+    CHECK(nominal_for_pulses(&cfg, 3) == 1000,
+          "three pulses map to the configured third denomination");
+    CHECK(nominal_for_pulses(&cfg, 0) == 0 &&
+          nominal_for_pulses(&cfg, SLOT_KOIN + 1) == 0,
+          "out-of-range pulse counts are not assigned a denomination");
+    cfg.nominal[1] = 0;
+    CHECK(nominal_for_pulses(&cfg, 2) == 0,
+          "disabled denomination remains unknown instead of being guessed");
+}
+
 static void test_event_tail_recovery(void)
 {
     const char *event_path = "test-runtime/events.log";
@@ -297,6 +313,7 @@ static void test_durable_event_intent_post_append(Config *cfg)
 int main(void)
 {
     mkdir("test-runtime", 0700);
+    test_pulse_denomination();
     test_event_tail_recovery();
 
     Config cfg;

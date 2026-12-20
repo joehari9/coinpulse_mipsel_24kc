@@ -275,6 +275,14 @@ invalid:
     return -1;
 }
 
+/* Return zero for an unknown/disabled pulse count; never guess a denomination. */
+static long long nominal_for_pulses(const Config *c, int pulsa)
+{
+    if (pulsa < 1 || pulsa > SLOT_KOIN)
+        return 0;
+    return c->nominal[pulsa - 1];
+}
+
 /* Menulis seluruh buffer, termasuk jika write hanya sebagian */
 static int write_all(int fd, const char *data, size_t len)
 {
@@ -1083,10 +1091,7 @@ int main(void)
         if (pulsa > 0 &&
             waktu_ms() - terakhir >= cfg.jeda_ms) {
 
-            long long nominal = 0;
-
-            if (pulsa >= 1 && pulsa <= SLOT_KOIN)
-                nominal = cfg.nominal[pulsa - 1];
+            long long nominal = nominal_for_pulses(&cfg, pulsa);
 
             if (nominal > 0) {
 
@@ -1120,7 +1125,7 @@ int main(void)
 
             } else {
 
-                printf("Pulsa tidak dikenal: %d\n\n", pulsa);
+                fprintf(stderr,\n                    "FATAL: jumlah pulsa tidak dikenal (%d); proses dihentikan untuk audit.\\n",\n                    pulsa);\n                close(fd);\n                return 1;
             }
 
             fflush(stdout);
