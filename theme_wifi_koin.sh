@@ -70,11 +70,47 @@ payment_ack() {
     return 1
 }
 
+payment_client_is_authenticated() {
+    [ -n "$clientmac" ] || return 1
+
+    CLIENT_STATE_JSON=$(
+        "${NDSCTL:-/usr/bin/ndsctl}" json "$clientmac" 2>/dev/null
+    ) || return 1
+
+    CLIENT_STATE=$(
+        printf '%s' "$CLIENT_STATE_JSON" |
+        jsonfilter -e '@.state' 2>/dev/null
+    )
+    [ "$CLIENT_STATE" = "Authenticated" ] || return 1
+
+    # Status Authenticated saja belum membuktikan autentikasi berasal dari
+    # COMMIT ini. session_start harus sama atau lebih baru dari committed_at.
+    CLIENT_SESSION_START=$(
+        printf '%s' "$CLIENT_STATE_JSON" |
+        jsonfilter -e '@.session_start' 2>/dev/null
+    )
+
+    case "$PAYMENT_COMMITTED_AT" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    case "$CLIENT_SESSION_START" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+
+    [ "$CLIENT_SESSION_START" -ge "$PAYMENT_COMMITTED_AT" ]
+}
+
 landing_page() {
     originurl=$(printf "${originurl//%/\\x}")
     gatewayurl=$(printf "${gatewayurl//%/\\x}")
 
     configure_log_location
+
+    if [ ! -r "$mountpoint/ndscids/ndsinfo" ]; then
+        show_redirect_loader "Informasi gateway tidak tersedia" "Kembali ke halaman hotspot..."
+        exit 0
+    fi
+
     . "$mountpoint/ndscids/ndsinfo"
 
     if ! payment_status; then
@@ -113,21 +149,27 @@ landing_page() {
 
     quotas="$session_length $upload_rate $download_rate $upload_quota $download_quota"
 
-    if [ ! -r "$mountpoint/ndscids/ndsinfo" ]; then
-        show_redirect_loader "Informasi gateway tidak tersedia" "Kembali ke halaman hotspot..."
-        exit 0
+    # Klien yang sudah authenticated tidak perlu menjalankan ndsctl auth lagi.
+    # Lewati auth_log agar ACK yang tertunda dapat dicoba ulang dengan aman.
+    if payment_client_is_authenticated; then
+        ndsstatus="authenticated"
+    else
+        auth_log
     fi
-
-    auth_log
 
     if [ "$ndsstatus" = "authenticated" ]; then
         if [ "$PAYMENT_COMMITTED" = "1" ]; then
-            payment_ack || true
+            if payment_ack; then
+                show_redirect_loader "Internet berhasil diaktifkan" "Pembayaran berhasil dikonfirmasi. Menyiapkan koneksi internet..."
+            else
+                show_redirect_loader "Internet berhasil diaktifkan" "Autentikasi berhasil. Konfirmasi pembayaran masih menunggu penyelesaian."
+            fi
+        else
+            show_redirect_loader "Internet berhasil diaktifkan" "Menyiapkan koneksi internet..."
         fi
-        show_redirect_loader "Internet berhasil diaktifkan" "Menyiapkan koneksi internet..."
     else
-        # COMMIT tetap tersimpan. Saat kembali ke portal, tombol yang sama
-        # dapat dipakai untuk mengulang autentikasi tanpa memotong saldo lagi.
+        # COMMIT tetap tersimpan. Tombol yang sama dapat dicoba kembali:
+        # auth_log untuk klien preauthenticated, atau ACK ulang jika sudah authenticated.
         show_redirect_loader "Login belum berhasil" "Silakan coba hubungkan kembali..."
     fi
     exit 0

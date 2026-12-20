@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
 
 env:
-  SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
-  SDK_URL: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+  SDK_DIR: openwrt-sdk-23.05.3-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
+  SDK_URL: https://downloads.openwrt.org/releases/23.05.3/targets/ramips/mt7620/openwrt-sdk-23.05.3-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
 
 jobs:
   build:
@@ -21,7 +21,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.SDK_DIR }}
-          key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-v1
+          key: openwrt-sdk-23.05.3-ramips-mt7620-gcc-12.3.0-v1
 
       - name: Show SDK cache result
         run: echo "SDK cache-hit = ${{ steps.sdk-cache.outputs.cache-hit }}"
@@ -35,6 +35,7 @@ jobs:
             echo "SDK belum tersedia, mengunduh..."
 
             wget "$SDK_URL" -O sdk.tar.xz
+            echo "eb2bfc23836fa25e33bd3480d406f61c55945317480865f204211bdddc94363a  sdk.tar.xz" | sha256sum -c -
             tar -xf sdk.tar.xz
             rm sdk.tar.xz
           else
@@ -55,6 +56,33 @@ jobs:
             echo "Compiler MIPS tidak ditemukan!"
             exit 1
           fi
+
+          # Compile-only probe: verify target headers expose both pidfd syscalls.
+          cat > /tmp/pidfd-syscall-probe.c <<'EOF'
+          #define _GNU_SOURCE
+          #include <signal.h>
+          #include <sys/syscall.h>
+          #include <sys/types.h>
+          #include <unistd.h>
+
+          #ifndef SYS_pidfd_open
+          #error "Target headers do not define SYS_pidfd_open"
+          #endif
+          #ifndef SYS_pidfd_send_signal
+          #error "Target headers do not define SYS_pidfd_send_signal"
+          #endif
+
+          long pidfd_syscall_compile_probe(pid_t pid, int pidfd)
+          {
+              long opened = syscall(SYS_pidfd_open, pid, 0U);
+              long signaled = syscall(SYS_pidfd_send_signal, pidfd,
+                                      SIGTERM, (siginfo_t *)0, 0U);
+              return opened + signaled;
+          }
+          EOF
+
+          "$CC" -Wall -Wextra -Werror -D_DEFAULT_SOURCE \
+            -c /tmp/pidfd-syscall-probe.c -o /tmp/pidfd-syscall-probe.o
 
           "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE \
             -o koin koin.c

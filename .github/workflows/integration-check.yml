@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test-statusd-integration
+      - fix-paymentd-stop-safety
   pull_request:
     branches:
       - test-statusd-integration
@@ -13,8 +14,8 @@ permissions:
   contents: read
 
 env:
-  SDK_DIR: openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
-  SDK_URL: https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
+  SDK_DIR: openwrt-sdk-23.05.3-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64
+  SDK_URL: https://downloads.openwrt.org/releases/23.05.3/targets/ramips/mt7620/openwrt-sdk-23.05.3-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz
 
 jobs:
   syntax-check:
@@ -29,11 +30,70 @@ jobs:
           set -eu
           sh -n theme_wifi_koin.sh
           sh -n package/install.sh
+          sh -n package/provision-data.sh
+          if grep -nE '8081|sse-webroot|WEBROOT' init.d/sse-paymentd package/install.sh; then
+            echo "Debug webroot/8081 must not be part of the production SSE service or installer."
+            exit 1
+          fi
+          grep -q 'or "10.10.10.1"' sse-server-paymentd.lua
+          grep -q 'or 8080' sse-server-paymentd.lua
+          grep -q 'http://10.10.10.1:8080/events' koin.js
+          test "$(grep -c 'function stopEvents' koin.js)" -eq 1
+          if grep -q 'window.location.hostname.*8080/events' koin.js; then
+            echo "SSE URL must use the configured notification host, not the portal hostname."
+            exit 1
+          fi
           for script in init.d/statusd init.d/sse-paymentd init.d/paymentd; do
             sh -n "$script"
             test -x "$script"
             echo "Shell syntax and executable mode OK: $script"
           done
+
+      - name: Run isolated provisioning upgrade tests
+        run: |
+          set -eu
+          sh -n tests/provision-data-test.sh
+          sudo apt-get update
+          sudo apt-get install -y jq
+          sh tests/provision-data-test.sh
+
+      - name: Run isolated paymentd tests
+        run: |
+          set -eu
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra \
+            -Wno-unused-function -Wno-unused-variable \
+            -o /tmp/paymentd-test tests/paymentd-test.c
+          /tmp/paymentd-test
+
+      - name: Run authenticated-client ACK retry regression tests
+        run: |
+          set -eu
+          sh -n tests/theme-auth-retry-test.sh
+          sh tests/theme-auth-retry-test.sh
+
+      - name: Run isolated koin sequence tests
+        run: |
+          set -eu
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra \
+            -Wno-unused-function -Wno-unused-variable \
+            -o /tmp/koin-sequence-test tests/koin-sequence-test.c
+          /tmp/koin-sequence-test
+
+      - name: Run isolated TX_LOW lifecycle lock test
+        run: |
+          set -eu
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra \
+            -Wno-unused-function -Wno-unused-variable \
+            -o /tmp/tx-low-lock-test tests/tx-low-lock-test.c
+          /tmp/tx-low-lock-test
+
+      - name: Run isolated statusd validation tests
+        run: |
+          set -eu
+          cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra \
+            -Wno-unused-function -Wno-unused-variable \
+            -o /tmp/statusd-validation-test tests/statusd-validation-test.c
+          /tmp/statusd-validation-test
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -41,15 +101,26 @@ jobs:
           node-version: 22
 
       - name: Check JavaScript syntax
-        run: node --check koin.js
+        run: |
+          node --check koin.js
+          node --check tests/koin-js-test.js
+
+      - name: Run isolated koin.js SSE behavior test
+        run: node tests/koin-js-test.js
 
       - name: Install Lua 5.1
         run: |
           sudo apt-get update
-          sudo apt-get install -y lua5.1
+          sudo apt-get install -y lua5.1 lua-socket
 
       - name: Check Lua syntax
-        run: luac5.1 -p sse-server-paymentd.lua
+        run: |
+          luac5.1 -p sse-server-paymentd.lua
+          luac5.1 -p tests/mock-statusd.lua
+          luac5.1 -p tests/sse-integration-test.lua
+
+      - name: Run isolated SSE integration test
+        run: LUA=lua5.1 lua5.1 tests/sse-integration-test.lua
 
       - name: Check workflow YAML syntax
         run: |
@@ -68,7 +139,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.SDK_DIR }}
-          key: openwrt-sdk-23.05.5-ramips-mt7620-gcc-12.3.0-integration-v1
+          key: openwrt-sdk-23.05.3-ramips-mt7620-gcc-12.3.0-integration-v1
 
       - name: Download and extract SDK if needed
         run: |
@@ -77,6 +148,7 @@ jobs:
              -name 'mipsel-openwrt-linux-musl-gcc' | grep -q .; then
             echo "Downloading OpenWrt SDK..."
             wget "$SDK_URL" -O sdk.tar.xz
+            echo "eb2bfc23836fa25e33bd3480d406f61c55945317480865f204211bdddc94363a  sdk.tar.xz" | sha256sum -c -
             tar -xf sdk.tar.xz
             rm sdk.tar.xz
           else
@@ -106,7 +178,7 @@ jobs:
             file "$binary"
           done
           {
-            echo "Target: OpenWrt 23.05.5"
+            echo "Target: OpenWrt 23.05.3"
             echo "Architecture: ramips/mt7620, mipsel_24kc"
             echo "Compiler: $("$CC" --version | head -n 1)"
             echo "Commit: $GITHUB_SHA"
@@ -126,15 +198,19 @@ jobs:
           done
           install -m 0644 sse-server-paymentd.lua "$PKG/root/sse-server-paymentd.lua"
           install -m 0644 package/install.sh "$PKG/install.sh"
+          install -m 0755 package/provision-data.sh "$PKG/provision-data.sh"
+          install -m 0644 package/koin.conf.example "$PKG/koin.conf.example"
           cp dist/BUILD-INFO.txt "$PKG/BUILD-INFO.txt"
           cat > "$PKG/README.txt" <<'EOF'
-          Hotspot Koin Mini - OpenWrt 23.05.5 ramips/mt7620 mipsel_24kc
+          Hotspot Koin Mini - OpenWrt 23.05.3 ramips/mt7620 mipsel_24kc
 
           Isi:
             usr/bin/       koin, paymentd, socket-test, tx_low, statusd
             etc/init.d/    statusd, sse-paymentd, paymentd
             root/          sse-server-paymentd.lua
             install.sh    installer dengan backup otomatis
+            provision-data.sh  provisioning awal manual (tidak otomatis)
+            koin.conf.example  contoh konfigurasi koin acceptor
 
           Instalasi:
             Ekstrak arsip, masuk ke direktori hotspot-koin-mini,
@@ -142,13 +218,18 @@ jobs:
 
           Installer hanya memasang file dan membuat backup di /root.
           Installer TIDAK mengaktifkan atau menjalankan layanan.
+          Provisioning data harus dijalankan manual setelah audit file lama.
+          Contoh konfigurasi koin.conf dipasang sebagai .example, tidak diaktifkan otomatis.
           Pastikan IP/port pada init.d/sse-paymentd sesuai router sebelum aktivasi.
           Paket ini ditujukan untuk router baru dengan konfigurasi SSE 10.10.10.1:8080.
-          Paket tidak menyertakan dependensi Lua/LuaSocket, konfigurasi uhttpd,
-          file webroot khusus, atau konfigurasi openNDS.
+          Paket tidak menyertakan dependensi Lua/LuaSocket atau konfigurasi openNDS.
+          Halaman WiFi Koin tetap disajikan oleh web server portal yang sudah ada;
+          layanan SSE hanya membuka kanal notifikasi pada 10.10.10.1:8080.
           EOF
           tar -czf dist/hotspot-koin-mini-mipsel-24kc.tar.gz -C dist hotspot-koin-mini
           tar -tzf dist/hotspot-koin-mini-mipsel-24kc.tar.gz
+          test -s "$PKG/koin.conf.example"
+          grep -q "EVENT_FILE=/etc/coinpulse/data/coin-events.log" "$PKG/koin.conf.example"
           test -s dist/hotspot-koin-mini-mipsel-24kc.tar.gz
           sh -n "$PKG/install.sh"
 

@@ -52,13 +52,6 @@
         if (node) node.textContent = text || "";
     }
 
-    function stopEvents() {
-        if (eventSource) {
-            eventSource.close();
-            eventSource = null;
-        }
-    }
-
     function stopCountdown() {
         if (countdownTimer !== null) {
             window.clearInterval(countdownTimer);
@@ -207,13 +200,19 @@
     function startEvents() {
         if (eventSource || typeof window.EventSource === "undefined") return;
         eventSource = new EventSource(
-            "http://" + window.location.hostname + ":8080/events"
+            "http://10.10.10.1:8080/events"
         );
         eventSource.addEventListener("status", function () {
             if (window.koinPaymentInProgress) return;
             if (statusBusy) statusPending = true;
             else updateStatus();
         });
+    }
+
+    function stopEvents() {
+        if (!eventSource) return;
+        eventSource.close();
+        eventSource = null;
     }
 
     function startStatusUpdates() {
@@ -355,6 +354,19 @@
         if (startForm) startForm.addEventListener("submit", startSession);
         if (connectForm) connectForm.addEventListener("submit", connectInternet);
         if (cancelButton) cancelButton.addEventListener("click", cancelSession);
+
+        // Tutup koneksi saat dokumen ditinggalkan, termasuk ketika masuk BFCache.
+        window.addEventListener("pagehide", function () {
+            stopEvents();
+        });
+        // Saat halaman dipulihkan dari BFCache, buat koneksi baru dan sinkronkan status.
+        window.addEventListener("pageshow", function (event) {
+            if (event.persisted && window.koinSessionActive &&
+                !window.koinPaymentInProgress) {
+                startEvents();
+                updateStatus();
+            }
+        });
 
         var sessionPanel = byId("sessionPanel");
         if (sessionPanel && sessionPanel.style.display !== "none") {
