@@ -257,6 +257,10 @@ async function finish() {
     assert.match(theme, /name="landing" value="yes"/,
         "ThemeSpec must preserve the landing-page marker");
 
+    assert.match(theme, /payment_client_is_authenticated\(\)[\s\S]*?\/usr\/bin\/ndsctl json "\$clientmac"[\s\S]*?jsonfilter -e '@\.state'[\s\S]*?\[ "\$CLIENT_STATE" = "Authenticated" \]/,
+        "ThemeSpec must detect an already-authenticated client through ndsctl json");
+    assert.match(theme, /if payment_client_is_authenticated; then[\s\S]*?ndsstatus="authenticated"[\s\S]*?else[\s\S]*?auth_log[\s\S]*?fi[\s\S]*?if \[ "\$ndsstatus" = "authenticated" \]; then/,
+        "ThemeSpec must skip repeated auth_log for authenticated clients so pending ACK can be retried");
     assert.match(theme, /if payment_ack; then/,
         "ThemeSpec must branch on ACK success instead of swallowing its result");
     assert.match(theme, /Pembayaran berhasil dikonfirmasi/,
