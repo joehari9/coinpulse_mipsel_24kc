@@ -159,10 +159,15 @@ static int acquire_lifecycle_lock(void)
     if (fd < 0)
         return -1;
 
-    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
-        int saved_errno = errno ? errno : EINVAL;
+    if (fstat(fd, &st) < 0) {
+        int saved_errno = errno;
         close(fd);
         errno = saved_errno;
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        errno = EINVAL;
         return -1;
     }
 
