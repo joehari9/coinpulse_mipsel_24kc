@@ -75,6 +75,12 @@ landing_page() {
     gatewayurl=$(printf "${gatewayurl//%/\\x}")
 
     configure_log_location
+
+    if [ ! -r "$mountpoint/ndscids/ndsinfo" ]; then
+        show_redirect_loader "Informasi gateway tidak tersedia" "Kembali ke halaman hotspot..."
+        exit 0
+    fi
+
     . "$mountpoint/ndscids/ndsinfo"
 
     if ! payment_status; then
@@ -112,11 +118,6 @@ landing_page() {
     fi
 
     quotas="$session_length $upload_rate $download_rate $upload_quota $download_quota"
-
-    if [ ! -r "$mountpoint/ndscids/ndsinfo" ]; then
-        show_redirect_loader "Informasi gateway tidak tersedia" "Kembali ke halaman hotspot..."
-        exit 0
-    fi
 
     auth_log
 
