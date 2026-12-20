@@ -62,7 +62,30 @@ All six runtime boundary cases passed:
 - 60 seconds: 1 minute
 - 61 seconds: 2 minutes
 
-This confirms the installed function's boundary behavior in the isolated
-harness. It is not a full authenticated-client restart/recovery test against
-a live openNDS daemon. The patch remains proposed and has not been merged
+## Live daemon restart/recovery test
+
+The patched package was also tested against the running openNDS daemon on the
+same OpenWrt 23.05.3 test router, using one dedicated preauthenticated test
+client. The client was authenticated with an explicit 10-minute session using
+`ndsctl auth`; no CoinPulse transaction or payment backend operation was
+performed.
+
+Immediately before the daemon restart, the client's recorded session end was
+Unix timestamp `1797777045`. After `/etc/init.d/opennds restart`, openNDS
+recovered the same MAC address (`c4:7d:46:53:db:e0`) as an authenticated
+`preemptive` client. Its restored entry contained the custom marker
+`YXV0aF9yZXN0b3Jl` (Base64 for `auth_restore`) and session end
+`1797777090`.
+
+The restored end time was 45 seconds later than the original end time, within
+the patch's documented maximum 59-second upward rounding. At the subsequent
+status check, openNDS was running normally and reported 121 seconds remaining.
+The client was not restored with the 1440-minute global timeout.
+
+This live test demonstrates that the installed patch preserves the remaining
+session duration across an actual daemon restart, subject to the documented
+minute-granularity rounding. It complements, but does not replace, the
+isolated boundary harness and CI checks.
+
+The patch remains proposed in this draft pull request and has not been merged
 upstream.
