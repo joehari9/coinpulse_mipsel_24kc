@@ -153,9 +153,18 @@ static int read_config(char *device, size_t device_size,
  */
 static int acquire_lifecycle_lock(void)
 {
-    int fd = open(LIFECYCLE_LOCK_FILE, O_RDWR | O_CREAT, 0600);
+    struct stat st;
+    int fd = open(LIFECYCLE_LOCK_FILE,
+                  O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (fd < 0)
         return -1;
+
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+        int saved_errno = errno ? errno : EINVAL;
+        close(fd);
+        errno = saved_errno;
+        return -1;
+    }
 
     while (flock(fd, LOCK_EX) < 0) {
         if (errno == EINTR)
