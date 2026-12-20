@@ -257,6 +257,13 @@ async function finish() {
     assert.match(theme, /name="landing" value="yes"/,
         "ThemeSpec must preserve the landing-page marker");
 
+    assert.match(theme, /if payment_ack; then/,
+        "ThemeSpec must branch on ACK success instead of swallowing its result");
+    assert.match(theme, /Pembayaran berhasil dikonfirmasi/,
+        "ThemeSpec must show the successful ACK confirmation message");
+    assert.match(theme, /Autentikasi berhasil\. Konfirmasi pembayaran masih menunggu penyelesaian\./,
+        "ThemeSpec must preserve the pending-confirmation message when ACK fails");
+
     console.log("PASS: initial STATUS, SSE burst coalescing, reconnect refresh, pagehide cleanup, BFCache restore, payment failure recovery, successful COMMIT form submission, and ThemeSpec selectors");
 }
 
