@@ -1061,6 +1061,77 @@ static void test_commit_ack_idempotency(void)
           "repeated COMMIT returns the existing committed payment");
 }
 
+static void test_commit_flushes_queued_coin_before_locking_payment(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    char response[512];
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare active session before COMMIT queued-event test");
+    write_event(1, now, 500);
+
+    handle_commit("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+
+    PaymentState loaded;
+    CHECK(strstr(response, "committed") != NULL,
+          "COMMIT succeeds after flushing a valid queued coin");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.committed == 1 && loaded.paid_amount == 1000 &&
+          loaded.balance == 0 && loaded.last_event_id == 1,
+          "COMMIT includes the queued coin exactly once in paid amount");
+    CHECK(!exists(PENDING_FILE),
+          "COMMIT does not leave the credited event pending");
+}
+
+static void test_cancel_flushes_queued_coin_before_forfeiting_balance(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    char response[512];
+    state.balance = 500;
+    CHECK(save_state(&state) == 0,
+          "prepare active session before CANCEL queued-event test");
+    write_event(1, now, 500);
+
+    handle_cancel("192.0.2.10", "02:00:00:00:00:10",
+                  response, sizeof(response));
+
+    PaymentState loaded;
+    CHECK(strstr(response, "cancelled") != NULL,
+          "CANCEL succeeds after flushing a valid queued coin");
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.active == 0 && loaded.balance == 0 &&
+          loaded.last_event_id == 1,
+          "CANCEL forfeits the fully reconciled balance and preserves event ID");
+    CHECK(!exists(PENDING_FILE),
+          "CANCEL does not leave the credited event pending for a later session");
+}
+
+static void test_expiry_flushes_pre_deadline_coin_before_expiring(void)
+{
+    PaymentState state = active_fixture();
+    long long now = (long long)time(NULL);
+    char event_time[64];
+    state.coin_deadline = now - 1;
+    CHECK(save_state(&state) == 0,
+          "prepare expired session before queued-event expiry test");
+    snprintf(event_time, sizeof(event_time), "%lld", state.coin_deadline - 1);
+    write_event(1, state.coin_deadline - 1, 500);
+
+    CHECK(expire_payment_session() == 0,
+          "expiry reconciles queued events before deciding session expiry");
+
+    PaymentState loaded;
+    CHECK(load_state(&loaded) == 0 &&
+          loaded.active == 1 && loaded.balance == 500 &&
+          loaded.last_event_id == 1 && loaded.coin_deadline > now,
+          "coin timestamped before deadline extends session instead of being discarded");
+    CHECK(!exists(PENDING_FILE),
+          "expiry consumes the reconciled pending event");
+}
+
 static void test_expiry_preserves_event_sequence(void)
 {
     PaymentState state = active_fixture();
@@ -1391,6 +1462,9 @@ int main(void)
     test_commit_ack_idempotency();
 
     reset_runtime();
+    test_commit_flushes_queued_coin_before_locking_payment();
+    test_cancel_flushes_queued_coin_before_forfeiting_balance();
+    test_expiry_flushes_pre_deadline_coin_before_expiring();
     test_expiry_preserves_event_sequence();
 
     reset_runtime();
