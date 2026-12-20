@@ -127,7 +127,7 @@ static void test_pid_ready_reader_rejects_unsafe_paths(void)
     fp = fopen(target, "w");
     CHECK(fp != NULL, "create PID/READY reader target");
     if (fp) {
-        fputs("1234\\n", fp);
+        fputs("1234\n", fp);
         fclose(fp);
     }
 
