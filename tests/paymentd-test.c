@@ -1068,7 +1068,7 @@ static void test_event_queue_rejects_symlinks(void)
     const char *event_target = "test-runtime/event-target";
 
     write_text(pending_target,
-               "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\\n");
+               "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n");
     CHECK(symlink(pending_target, PENDING_FILE) == 0,
           "create pending-queue symlink fixture");
     CHECK(flush_event_queue() < 0,
@@ -1081,7 +1081,7 @@ static void test_event_queue_rejects_symlinks(void)
     remove_if_present(pending_target);
 
     write_text(event_target,
-               "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\\n");
+               "{\"id\":1,\"time\":1700000000,\"nominal\":500,\"pulsa\":1}\n");
     CHECK(symlink(event_target, EVENT_FILE) == 0,
           "create active event-log symlink fixture");
     CHECK(flush_event_queue() < 0,
