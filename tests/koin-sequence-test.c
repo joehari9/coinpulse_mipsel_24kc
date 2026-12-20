@@ -386,6 +386,36 @@ int main(void)
     expect_sequence(&cfg, "", -1, 0,
                     "empty sequence file is rejected");
 
+    char sequence_target[] = "test-runtime/sequence-read-target";
+    struct stat sequence_st;
+    unlink(cfg.seq_file);
+    write_sequence(sequence_target, "KEEP\\n");
+    CHECK(symlink("sequence-read-target", cfg.seq_file) == 0,
+          "prepare symlink at the sequence read path");
+    long long symlink_id = -99;
+    CHECK(baca_sequence(&cfg, &symlink_id) < 0,
+          "sequence reader refuses a symlink instead of following it");
+    FILE *sequence_target_fp = fopen(sequence_target, "r");
+    char sequence_target_value[32] = {0};
+    int sequence_target_ok = sequence_target_fp &&
+        fgets(sequence_target_value, sizeof(sequence_target_value),
+              sequence_target_fp) != NULL;
+    if (sequence_target_fp) fclose(sequence_target_fp);
+    CHECK(sequence_target_ok &&
+          strcmp(sequence_target_value, "KEEP\\n") == 0,
+          "sequence reader leaves symlink target unchanged");
+    CHECK(lstat(cfg.seq_file, &sequence_st) == 0 &&
+          S_ISLNK(sequence_st.st_mode),
+          "sequence reader preserves rejected symlink");
+    unlink(cfg.seq_file);
+    CHECK(mkdir(cfg.seq_file, 0700) == 0,
+          "prepare directory at the sequence read path");
+    CHECK(baca_sequence(&cfg, &symlink_id) < 0,
+          "sequence reader refuses a directory instead of reading it");
+    CHECK(rmdir(cfg.seq_file) == 0,
+          "remove isolated sequence read directory");
+    unlink(sequence_target);
+
     char temp_path[256];
     char target_path[] = "test-runtime/sequence-temp-target";
     snprintf(temp_path, sizeof(temp_path), "%s.tmp", cfg.seq_file);
