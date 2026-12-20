@@ -19,7 +19,7 @@ function node() {
             return { value: "fas-test" };
         },
         getAttribute: function () { return "/portal"; },
-        submit: function () { this.submitted = true; }
+        submit: function () { this.submitCount = (this.submitCount || 0) + 1; }
     };
 }
 
@@ -62,6 +62,10 @@ let payCalls = 0;
 let statusCalls = 0;
 let activeFetches = 0;
 let maxActiveFetches = 0;
+let payResponse = response({
+    success: false,
+    error: "simulated_payment_failure"
+});
 let resolveFirst;
 const firstFetch = new Promise(function (resolve) {
     resolveFirst = resolve;
@@ -83,10 +87,7 @@ function fetchStub(url) {
     maxActiveFetches = Math.max(maxActiveFetches, activeFetches);
 
     const result = url.indexOf("action%3Dpay") !== -1 ?
-        Promise.resolve(response({
-            success: false,
-            error: "simulated_payment_failure"
-        })) :
+        Promise.resolve(payResponse) :
         (statusCalls === 1 ?
             firstFetch.then(function (value) { return value; }) :
             Promise.resolve(response({
@@ -226,7 +227,37 @@ async function finish() {
     assert.equal(maxActiveFetches, 1,
         "payment failure recovery created overlapping requests");
 
-    console.log("PASS: initial STATUS, SSE burst coalescing, reconnect refresh, pagehide cleanup, BFCache restore, and payment-failure recovery");
+    // A successful COMMIT must submit the original ThemeSpec form exactly once.
+    payResponse = response({
+        success: true,
+        paid_amount: 500,
+        duration_minutes: 30
+    });
+    const beforeSuccessfulPayment = eventSource;
+    nodes.connectForm.listeners.submit({ preventDefault: function () {} });
+    for (let i = 0; i < 8; i += 1) {
+        await new Promise(function (resolve) { setImmediate(resolve); });
+    }
+    assert.equal(payCalls, 2, "successful payment scenario did not call pay");
+    assert.equal(nodes.connectForm.submitCount, 1,
+        "successful COMMIT should submit the original form exactly once");
+    assert.equal(beforeSuccessfulPayment.closed, true,
+        "successful payment should keep SSE closed while navigating");
+    assert.equal(window.koinPaymentInProgress, true,
+        "successful payment should keep the in-progress guard until navigation");
+
+    // Guard the JavaScript test fixture against accidental ThemeSpec ID drift.
+    const theme = fs.readFileSync("theme_wifi_koin.sh", "utf8");
+    assert.match(theme, /id="connectForm"/,
+        "ThemeSpec must render the connectForm used by koin.js");
+    assert.match(theme, /id="connectButton"/,
+        "ThemeSpec must render the connectButton used by koin.js");
+    assert.match(theme, /name="continue" value="clicked"/,
+        "ThemeSpec must preserve the native continue flow");
+    assert.match(theme, /name="landing" value="yes"/,
+        "ThemeSpec must preserve the landing-page marker");
+
+    console.log("PASS: initial STATUS, SSE burst coalescing, reconnect refresh, pagehide cleanup, BFCache restore, payment failure recovery, successful COMMIT form submission, and ThemeSpec selectors");
 }
 
 finish().catch(function (error) {
