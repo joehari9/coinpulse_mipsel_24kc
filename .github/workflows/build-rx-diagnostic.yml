@@ -19,17 +19,18 @@ jobs:
           wget "$SDK_URL" -O sdk.tar.xz
           tar -xf sdk.tar.xz
 
-      - name: Compile diagnostic only
+      - name: Compile stabilized RX diagnostic only
         run: |
           SDK="$PWD/$SDK_DIR"
           CC=$(find "$SDK/staging_dir" -type f -name 'mipsel-openwrt-linux-musl-gcc' | head -n 1)
           test -n "$CC"
-          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE -o rx-diagnostic rx-diagnostic.c
-          file rx-diagnostic
-          ls -lh rx-diagnostic
+          test -f rx-diagnostic-stable.c
+          "$CC" -Os -s -Wall -Wextra -D_DEFAULT_SOURCE -o rx-diagnostic-stable rx-diagnostic-stable.c
+          file rx-diagnostic-stable
+          ls -lh rx-diagnostic-stable
 
-      - name: Upload diagnostic binary
+      - name: Upload stabilized diagnostic binary
         uses: actions/upload-artifact@v4
         with:
-          name: rx-diagnostic-mipsel-24kc
-          path: rx-diagnostic
+          name: rx-diagnostic-stable-mipsel-24kc
+          path: rx-diagnostic-stable
