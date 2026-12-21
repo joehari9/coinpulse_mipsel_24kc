@@ -30,7 +30,7 @@ jobs:
       - name: Compile RX monitor for 1200 and 9600 baud
         run: |
           SDK="$RUNNER_TEMP/openwrt-sdk"
-          TOOLBIN="$(find "$SDK/staging_dir" -type f -name 'mipsel-openwrt-linux-musl-gcc' -print -quit | xargs dirname)"
+          TOOLBIN="$(find "$SDK/staging_dir" -name 'mipsel-openwrt-linux-musl-gcc' -print -quit | xargs dirname)"
           test -x "$TOOLBIN/mipsel-openwrt-linux-musl-gcc"
           export PATH="$TOOLBIN:$PATH"
           mkdir -p dist
