@@ -1,0 +1,49 @@
+name: RX Pulse Diagnostic (BL401)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - rx-diagnostic-only
+    paths:
+      - 'diagnostics/rx-byte-monitor.c'
+      - '.github/workflows/rx-pulse-diagnostic.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout selected branch
+        uses: actions/checkout@v4
+
+      - name: Download OpenWrt 23.05.5 SDK for ramips/mt7620
+        run: |
+          SDK_URL="https://downloads.openwrt.org/releases/23.05.5/targets/ramips/mt7620/openwrt-sdk-23.05.5-ramips-mt7620_gcc-12.3.0_musl.Linux-x86_64.tar.xz"
+          wget -q "$SDK_URL" -O /tmp/openwrt-sdk.tar.xz
+          mkdir -p "$RUNNER_TEMP/openwrt-sdk"
+          tar -xJf /tmp/openwrt-sdk.tar.xz -C "$RUNNER_TEMP/openwrt-sdk" --strip-components=1
+
+      - name: Compile RX monitor for 1200 and 9600 baud
+        run: |
+          SDK="$RUNNER_TEMP/openwrt-sdk"
+          COMPILER="$(find "$SDK/staging_dir" -name 'mipsel-openwrt-linux-musl-gcc' -print -quit)"
+          test -n "$COMPILER"
+          TOOLBIN="$(dirname "$COMPILER")"
+          export PATH="$TOOLBIN:$PATH"
+          mkdir -p dist
+          mipsel-openwrt-linux-musl-gcc -Os -Wall -Wextra -std=c99 -DBAUD=B1200 -DBAUD_LABEL='"1200"' diagnostics/rx-byte-monitor.c -o dist/rx-test-1200
+          mipsel-openwrt-linux-musl-gcc -Os -Wall -Wextra -std=c99 -DBAUD=B9600 -DBAUD_LABEL='"9600"' diagnostics/rx-byte-monitor.c -o dist/rx-test-9600
+          file dist/rx-test-1200 dist/rx-test-9600 || true
+          ls -lh dist/
+
+      - name: Upload diagnostic binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: rx-pulse-diagnostic-mipsel-24kc
+          path: dist/rx-test-*
+          if-no-files-found: error
+          retention-days: 14
