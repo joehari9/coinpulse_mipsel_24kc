@@ -108,3 +108,5 @@ int main(int argc, char **argv)
     close(fd);
     return 0;
 }
+
+/* Build trigger: RX diagnostic source for BL401/PL2303. */
