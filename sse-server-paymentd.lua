@@ -2,9 +2,13 @@ local socket = require("socket")
 local unix = require("socket.unix")
 io.stdout:setvbuf("no")
 
-local HOST = "10.10.10.1"
-local PORT = 8080
-local PAYMENTD_SOCKET = "/tmp/paymentd.sock"
+local HOST = os.getenv("SSE_HOST") or "10.10.10.1"
+local PORT = tonumber(os.getenv("SSE_PORT")) or 8080
+local POLL_INTERVAL = tonumber(os.getenv("SSE_POLL_INTERVAL")) or 0.5
+local HEARTBEAT_INTERVAL = tonumber(os.getenv("SSE_HEARTBEAT_INTERVAL")) or 15
+local MAX_CLIENTS = 32
+local HEADER_TIMEOUT = 10
+local STATUSD_SOCKET = os.getenv("SSE_STATUSD_SOCKET") or "/tmp/paymentd.sock"
 
 local clients = {}
 local server, err = socket.bind(HOST, PORT)
@@ -34,18 +38,18 @@ local function queue(c, data)
     return true
 end
 
--- Membaca STATUS langsung dari paymentd.
+-- Membaca STATUS melalui socket read-only statusd.
 -- Tidak menjalankan START, COMMIT, ACK, atau CANCEL.
-local function read_paymentd()
+local function read_statusd()
     local c, err = unix()
 
     if not c then
         return nil, err
     end
 
-    c:settimeout(1)
+    c:settimeout(0.5)
 
-    local ok, ce = c:connect(PAYMENTD_SOCKET)
+    local ok, ce = c:connect(STATUSD_SOCKET)
     if not ok then
         c:close()
         return nil, ce
@@ -72,6 +76,12 @@ local function read_paymentd()
 end
 
 local function signature(data)
+    -- Kolom readiness bukan perubahan transaksi; abaikan agar SSE
+    -- hanya memberi notifikasi saat snapshot pembayaran berubah.
+    local normalized, count = data:gsub(',"ready":%a+}', '}')
+    if count == 1 then
+        return normalized
+    end
     return data
 end
 
@@ -110,11 +120,8 @@ local function process_headers(c)
             "X-Accel-Buffering: no\r\n\r\n"
         )
 
-        local data = read_paymentd()
-        if data then
-            c.last_signature = signature(data)
-            send_status(c)
-        end
+        -- Snapshot awal diambil oleh polling bersama di loop utama.
+        -- Hindari satu koneksi statusd sinkron untuk setiap klien baru.
 
         print("CLIENT SSE TERHUBUNG")
 
@@ -203,6 +210,7 @@ print("SSE PAYMENTD LISTEN:", HOST, PORT)
 local last_heartbeat = socket.gettime()
 local next_poll = socket.gettime()
 local polling_active = false
+local statusd_available = nil
 
 while true do
     local readable = {server}
@@ -223,15 +231,25 @@ while true do
             local client = server:accept()
 
             if client then
-                client:settimeout(0)
+                local count_clients = 0
+                for _ in pairs(clients) do
+                    count_clients = count_clients + 1
+                end
 
-                clients[client] = {
-                    sock = client,
-                    input = "",
-                    out = "",
-                    sent = 1,
-                    stage = "headers"
-                }
+                if count_clients >= MAX_CLIENTS then
+                    client:close()
+                else
+                    client:settimeout(0)
+
+                    clients[client] = {
+                        sock = client,
+                        input = "",
+                        out = "",
+                        sent = 1,
+                        stage = "headers",
+                        accepted_at = socket.gettime()
+                    }
+                end
             end
         else
             local c = clients[sock]
@@ -245,6 +263,15 @@ while true do
     end
 
     local now = socket.gettime()
+
+    -- Slow/incomplete HTTP headers must not occupy a client slot forever.
+    for _, c in pairs(clients) do
+        if c.stage == "headers"
+            and now - c.accepted_at >= HEADER_TIMEOUT then
+            remove_client(c, "header timeout")
+        end
+    end
+
     local count = 0
 
     for _, c in pairs(clients) do
@@ -255,16 +282,21 @@ while true do
 
     if count > 0 then
         if not polling_active then
-            print("POLLING PAYMENTD AKTIF")
+            print("POLLING STATUSD AKTIF")
             polling_active = true
         end
 
         if now >= next_poll then
-            next_poll = now + 0.5
+            next_poll = now + POLL_INTERVAL
 
-            local data, err = read_paymentd()
+            local data, err = read_statusd()
 
             if data then
+                if statusd_available ~= true then
+                    print("STATUSD TERHUBUNG KEMBALI")
+                end
+                statusd_available = true
+
                 local sig = signature(data)
 
                 for _, c in pairs(clients) do
@@ -274,10 +306,15 @@ while true do
                         send_status(c)
                     end
                 end
+            else
+                if statusd_available ~= false then
+                    print("STATUSD BELUM TERSEDIA:", tostring(err))
+                end
+                statusd_available = false
             end
         end
 
-        if now - last_heartbeat >= 15 then
+        if now - last_heartbeat >= HEARTBEAT_INTERVAL then
             last_heartbeat = now
 
             for _, c in pairs(clients) do
@@ -288,7 +325,7 @@ while true do
         end
     else
         if polling_active then
-            print("POLLING PAYMENTD BERHENTI")
+            print("POLLING STATUSD BERHENTI")
             polling_active = false
         end
 
