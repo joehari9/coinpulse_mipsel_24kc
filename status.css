@@ -1,0 +1,96 @@
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    padding: 20px 14px;
+    background: #f4f7fb;
+    color: #263445;
+    font-family: Arial, sans-serif;
+}
+
+.status-container {
+    max-width: 440px;
+    margin: 15px auto;
+}
+
+.status-heading {
+    text-align: center;
+    margin-bottom: 24px;
+}
+
+.status-heading h2 {
+    margin: 0 0 8px;
+    font-size: 23px;
+    color: #263445;
+}
+
+.status-heading p {
+    margin: 0;
+    color: #778394;
+    font-size: 14px;
+}
+
+.status-card {
+    background: #ffffff;
+    border-radius: 12px;
+    padding: 18px 16px;
+    margin-bottom: 16px;
+    box-shadow: 0 3px 14px rgba(0,0,0,0.05);
+}
+
+.status-card h3 {
+    margin: 0 0 14px;
+    font-size: 16px;
+    color: #263445;
+}
+
+.status-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.status-table td {
+    padding: 11px 4px;
+    border-bottom: 1px solid #edf0f4;
+    vertical-align: top;
+    line-height: 1.5;
+}
+
+.status-table tr:last-child td {
+    border-bottom: 0;
+}
+
+.status-table td:first-child {
+    width: 48%;
+    color: #718096;
+}
+
+.status-table td:last-child {
+    color: #263445;
+    text-align: right;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.logout-form {
+    margin: 20px 0;
+}
+
+.logout-form button {
+    width: 100%;
+    padding: 15px;
+    border: 0;
+    border-radius: 9px;
+    background: #16834a;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+.logout-form button:active {
+    background: #11683b;
+}
