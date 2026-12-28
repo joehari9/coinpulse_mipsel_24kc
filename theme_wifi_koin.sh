@@ -295,7 +295,7 @@ generate_splash_sequence() {
 <p>Selamat datang! Mulai sesi untuk memasukkan koin.</p>
 <form id="startForm" action="/opennds_preauth/" method="get">
 <input type="hidden" name="fas" value="'"$fas"'">
-<button type="submit">Mulai Masukkan Koin</button>
+<button type="submit">MASUKKAN KOIN</button>
 </form>
 <p id="startMessage" aria-live="polite"></p>
 </div>'
@@ -312,7 +312,7 @@ generate_splash_sequence() {
         echo '<p id="sessionInfo">Pembayaran tersimpan. Tekan HUBUNGKAN INTERNET untuk melanjutkan.</p>'
     else
         echo '<h3>Saldo: Rp <span id="saldo">'"$PAYMENT_BALANCE"'</span></h3>'
-        echo '<p>Sisa waktu memasukkan koin: <span id="countdown" data-deadline="'"$PAYMENT_DEADLINE"'" data-server-now="'"$NOW"'">'"$REMAINING"'</span> detik</p>'
+        echo '<p id="countdownRow" style="display:none">Sisa waktu memasukkan koin: <span id="countdown" data-deadline="'"$PAYMENT_DEADLINE"'" data-server-now="'"$NOW"'">'"$REMAINING"'</span> detik</p>'
     fi
 
     echo '<p id="ajaxMessage" aria-live="polite"></p>
