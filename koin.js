@@ -117,7 +117,7 @@
             if (saldo) saldo.textContent = String(balance);
             if (connectButton) connectButton.style.display = balance > 0 ? "" : "none";
             if (cancelButton) cancelButton.style.display = "";
-            if (countdown) countdown.parentNode.style.display = "";
+            // Baris countdown sengaja tetap tersembunyi; timer otomatis tetap berjalan.
             if (sessionInfo) sessionInfo.style.display = "none";
             syncCountdown(remaining);
             return;
@@ -252,7 +252,7 @@
                 form.dataset.loading = "0";
                 if (button) {
                     button.disabled = false;
-                    button.textContent = "Mulai Masukkan Koin";
+                    button.textContent = "MASUKKAN KOIN";
                 }
             });
     }
